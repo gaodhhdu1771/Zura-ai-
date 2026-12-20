@@ -1,0 +1,6 @@
+{
+  "name": "Jara AI Pro Max",
+  "description": "Multi-character Bengali & English AI voice assistant with ElevenLabs voice lock, multi-provider AI hub, live voice calls, full-phone automation, lock-screen assistant, AI theme & wallpaper generator, autonomous tasks, vision, memory, and arcade games.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

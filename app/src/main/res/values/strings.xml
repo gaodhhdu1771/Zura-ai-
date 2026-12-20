@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">Jara AI Pro Max</string>
+    <string name="accessibility_service_label">Jara AI Phone Control</string>
+    <string name="accessibility_service_description">ইউজারের অনুমতি সাপেক্ষে স্ক্রিন পড়া, বাটন খুঁজে ট্যাপ, স্ক্রল, সোয়াইপ, টেক্সট টাইপ এবং Back/Home/Recents নিয়ন্ত্রণের জন্য Jara AI Accessibility Service ব্যবহার করা হয়।</string>
+    <string name="notification_listener_label">Jara AI Notification Assistant</string>
+    <string name="call_channel_name">Jara AI Live Voice Call</string>
+    <string name="call_channel_description">লাইভ ব্যাকগ্রাউন্ড ভয়েস কল চালু রাখার নোটিফিকেশন</string>
+    <string name="nav_home">হোম</string>
+    <string name="nav_chat">চ্যাট</string>
+    <string name="nav_tasks">টাস্ক</string>
+    <string name="nav_lab">ল্যাব</string>
+    <string name="nav_settings">সেটিংস</string>
+    <string name="action_send">পাঠান</string>
+    <string name="action_cancel">বাতিল</string>
+    <string name="action_save">সেভ করুন</string>
+    <string name="action_share">শেয়ার করুন</string>
+    <string name="action_close">বন্ধ করুন</string>
+    <string name="action_end_call">কল শেষ করুন</string>
+    <string name="error_network_generic">নেটওয়ার্ক বা API সমস্যা হয়েছে। আবার চেষ্টা করুন।</string>
+</resources>
