@@ -58,6 +58,7 @@ import java.util.Locale
 fun LockScreenOverlay(
     character: CharacterId,
     isListening: Boolean,
+    audioLevel: Float = 0f,
     statusText: String,
     wakeWordActive: Boolean,
     onVoiceTap: () -> Unit,
@@ -155,6 +156,7 @@ fun LockScreenOverlay(
                     primaryColor = character.primaryColor,
                     secondaryColor = character.secondaryColor,
                     isPulsingFast = isListening,
+                    audioLevel = audioLevel,
                     ringCount = 4,
                     modifier = Modifier.size(210.dp)
                 )

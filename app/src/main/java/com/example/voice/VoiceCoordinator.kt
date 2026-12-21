@@ -30,10 +30,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.sin
 import java.io.File
 import java.util.Locale
 import java.util.UUID
@@ -88,8 +91,41 @@ class VoiceCoordinator(
     private val _activeVoiceSource = MutableStateFlow("")
     val activeVoiceSource: StateFlow<String> = _activeVoiceSource.asStateFlow()
 
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
+    private var speakPulseJob: Job? = null
+
     init {
         mainHandler.post { initTts() }
+        scope.launch {
+            _isSpeaking.collect { speaking ->
+                if (speaking) {
+                    startSpeakingPulse()
+                } else {
+                    stopSpeakingPulse()
+                }
+            }
+        }
+    }
+
+    private fun startSpeakingPulse() {
+        speakPulseJob?.cancel()
+        speakPulseJob = scope.launch {
+            var t = 0.0
+            while (isActive && _isSpeaking.value) {
+                val wave = (0.50 + 0.34 * sin(t) + 0.16 * sin(t * 2.7)).toFloat().coerceIn(0.18f, 1.0f)
+                _audioLevel.value = wave
+                t += 0.58
+                delay(75L)
+            }
+        }
+    }
+
+    private fun stopSpeakingPulse() {
+        speakPulseJob?.cancel()
+        speakPulseJob = null
+        if (!_isListening.value) _audioLevel.value = 0f
     }
 
     private fun initTts() {
@@ -203,7 +239,7 @@ class VoiceCoordinator(
                             Log.w(TAG, "ElevenLabs failed, falling back", err)
                             _voiceError.value = "ElevenLabs: ${err.localizedMessage}"
                             if (useGoogleAiTts && isFirebaseInitialized(context)) {
-                                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
+                                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, characterId, onComplete)
                             } else {
                                 _activeVoiceSource.value = "ডিভাইস TTS ফলব্যাক"
                                 speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
@@ -219,7 +255,7 @@ class VoiceCoordinator(
             }
             useGoogleAiTts -> {
                 activeSpeechJob = scope.launch {
-                    synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
+                    synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, characterId, onComplete)
                 }
             }
             else -> {
@@ -262,7 +298,7 @@ class VoiceCoordinator(
         }
         if (useGoogleAiTts && isFirebaseInitialized(context)) {
             activeSpeechJob = scope.launch {
-                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
+                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, null, onComplete)
             }
         } else {
             _activeVoiceSource.value = "ডিভাইস TTS (${GoogleVoiceCatalog.find(googleVoiceId).displayName})"
@@ -275,13 +311,14 @@ class VoiceCoordinator(
         googleVoiceId: String,
         emotion: VoiceEmotion,
         googleTtsModel: GoogleTtsModel,
+        characterId: CharacterId? = null,
         onComplete: (() -> Unit)?
     ) {
         val preset = GoogleVoiceCatalog.find(googleVoiceId)
         _activeVoiceSource.value = "${googleTtsModel.label} • ${preset.displayName}"
         _isSpeaking.value = true
         try {
-            val result = geminiTtsClient.synthesizeToPlayableFile(cleanText, preset.id, emotion, googleTtsModel)
+            val result = geminiTtsClient.synthesizeToPlayableFile(cleanText, preset.id, emotion, googleTtsModel, characterId)
             result.onSuccess { (file, usedLabel) ->
                 _activeVoiceSource.value = "$usedLabel • ${preset.displayName}"
                 playAudioFile(file, deleteAfterPlay = false, onComplete = onComplete)
@@ -415,7 +452,8 @@ class VoiceCoordinator(
         silentMute: Boolean = true,
         languageTag: String = "bn-BD",
         onFinalResult: (String) -> Unit,
-        onListeningError: ((String) -> Unit)? = null
+        onListeningError: ((String) -> Unit)? = null,
+        onRawError: ((Int, String) -> Unit)? = null
     ) {
         mainHandler.post {
             try {
@@ -456,16 +494,21 @@ class VoiceCoordinator(
                     }
 
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        val normalized = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+                        _audioLevel.value = _audioLevel.value * 0.32f + normalized * 0.68f
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                     override fun onEndOfSpeech() {
                         _isListening.value = false
+                        _audioLevel.value = 0f
                         restoreBeepStreamsSafely()
                     }
 
                     override fun onError(error: Int) {
                         _isListening.value = false
+                        _audioLevel.value = 0f
                         restoreBeepStreamsSafely()
                         val msg = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH -> "কিছু শোনা যায়নি, আবার বলুন।"
@@ -479,14 +522,15 @@ class VoiceCoordinator(
                         }
                         if (error != SpeechRecognizer.ERROR_CLIENT) {
                             onListeningError?.invoke(msg)
+                            onRawError?.invoke(error, msg)
                         }
                     }
 
                     override fun onResults(results: Bundle?) {
                         _isListening.value = false
                         restoreBeepStreamsSafely()
-                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                            ?.firstOrNull().orEmpty()
+                        val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                        val text = candidates.firstOrNull { it.isNotBlank() }.orEmpty()
                         _partialTranscript.value = ""
                         // Zero-delay handoff directly to AI pipeline
                         if (text.isNotBlank()) onFinalResult(text)
@@ -502,16 +546,17 @@ class VoiceCoordinator(
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
 
-                // Tuned for ultra-snappy end-of-speech detection
+                // Tuned for fast colloquial Bengali (online acoustic model + low-latency end-of-speech)
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                     putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 420L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 700L)
                 }
                 recognizer.startListening(intent)
             } catch (e: Throwable) {
@@ -536,6 +581,7 @@ class VoiceCoordinator(
         }
         speechRecognizer = null
         _isListening.value = false
+        if (!_isSpeaking.value) _audioLevel.value = 0f
     }
 
     fun stopListening() {

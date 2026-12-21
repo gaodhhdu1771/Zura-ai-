@@ -72,6 +72,7 @@ import com.example.ui.components.StatusPill
 import com.example.ui.theme.JaraDangerRed
 import com.example.ui.theme.JaraSuccessGreen
 import com.example.ui.theme.LocalJaraTokens
+import com.example.voice.ElevenKeyQuotaStatus
 
 @Composable
 fun SettingsScreen(
@@ -81,6 +82,8 @@ fun SettingsScreen(
     voiceLookupStates: Map<CharacterId, VoiceLookupState>,
     elevenPrimaryKey: String,
     elevenSecondaryKey: String,
+    elevenQuotaList: List<ElevenKeyQuotaStatus>,
+    elevenQuotaChecking: Boolean,
     accessibilityConnected: Boolean,
     notificationConnected: Boolean,
     recentNotifications: List<CapturedNotification>,
@@ -97,6 +100,7 @@ fun SettingsScreen(
     onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
     onSaveElevenGlobalKeys: (String, String) -> Unit,
+    onCheckElevenQuota: () -> Unit,
     onSaveCharElevenKey: (CharacterId, String) -> Unit,
     onResolveAndLockVoice: (CharacterId, String) -> Unit,
     onTestElevenLabsVoice: (CharacterId) -> Unit,
@@ -149,6 +153,8 @@ fun SettingsScreen(
                         voiceLookupStates = voiceLookupStates,
                         elevenPrimaryKey = elevenPrimaryKey,
                         elevenSecondaryKey = elevenSecondaryKey,
+                        elevenQuotaList = elevenQuotaList,
+                        elevenQuotaChecking = elevenQuotaChecking,
                         isFirebaseReady = isFirebaseReady,
                         onSelectProvider = onSelectProvider,
                         onSaveProviderConfig = onSaveProviderConfig,
@@ -159,6 +165,7 @@ fun SettingsScreen(
                         onToggleFastVoiceMode = onToggleFastVoiceMode,
                         onSelectElevenModel = onSelectElevenModel,
                         onSaveElevenGlobalKeys = onSaveElevenGlobalKeys,
+                        onCheckElevenQuota = onCheckElevenQuota,
                         onSaveCharElevenKey = onSaveCharElevenKey,
                         onResolveAndLockVoice = onResolveAndLockVoice,
                         onTestElevenLabsVoice = onTestElevenLabsVoice,
@@ -217,6 +224,8 @@ private fun AiAndVoiceSettingsSection(
     voiceLookupStates: Map<CharacterId, VoiceLookupState>,
     elevenPrimaryKey: String,
     elevenSecondaryKey: String,
+    elevenQuotaList: List<ElevenKeyQuotaStatus>,
+    elevenQuotaChecking: Boolean,
     isFirebaseReady: Boolean,
     onSelectProvider: (AiProviderType) -> Unit,
     onSaveProviderConfig: (AiProviderType, String, String, String) -> Unit,
@@ -227,6 +236,7 @@ private fun AiAndVoiceSettingsSection(
     onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
     onSaveElevenGlobalKeys: (String, String) -> Unit,
+    onCheckElevenQuota: () -> Unit,
     onSaveCharElevenKey: (CharacterId, String) -> Unit,
     onResolveAndLockVoice: (CharacterId, String) -> Unit,
     onTestElevenLabsVoice: (CharacterId) -> Unit,
@@ -422,7 +432,57 @@ private fun AiAndVoiceSettingsSection(
                 onClick = { onSaveElevenGlobalKeys(globalPrimary, globalSecondary) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("গ্লোবাল Keys সেভ করুন") }
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            FilledTonalButton(
+                onClick = {
+                    if (globalPrimary.isNotBlank() || globalSecondary.isNotBlank()) {
+                        onSaveElevenGlobalKeys(globalPrimary, globalSecondary)
+                    }
+                    onCheckElevenQuota()
+                },
+                enabled = !elevenQuotaChecking,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("check_eleven_quota_btn")
+            ) {
+                if (elevenQuotaChecking) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("ক্রেডিট চেক হচ্ছে...")
+                } else {
+                    Text("লাইভ ক্রেডিট / Quota চেক করুন")
+                }
+            }
+            if (elevenQuotaList.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    elevenQuotaList.forEach { q ->
+                        val isHealthy = !q.isError && q.remaining > 0
+                        val bgColor = if (isHealthy) JaraSuccessGreen.copy(alpha = 0.14f) else JaraDangerRed.copy(alpha = 0.14f)
+                        val fgColor = if (isHealthy) JaraSuccessGreen else JaraDangerRed
+                        Surface(
+                            color = bgColor,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (q.isError) {
+                                    "Key #${q.keyIndex} (${q.maskedKey}): ${q.errorText}"
+                                } else {
+                                    "Key #${q.keyIndex} (${q.maskedKey}): ${q.remaining} / ${q.limit} বাকি • tier: ${q.tier}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = fgColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = "Key-এর ক্রেডিট শেষ হলে চ্যাট/কলে অটোমেটিক পরের Key বা Google/ডিভাইস ভয়েসে সুইচ হবে।",
                 style = MaterialTheme.typography.bodySmall,
@@ -678,6 +738,12 @@ private fun ThemeAndExperienceSection(
         OutlinedButton(onClick = onOpenLockPreview, modifier = Modifier.fillMaxWidth()) {
             Text("Lock Screen Mode প্রিভিউ দেখুন")
         }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Android নিরাপত্তার কারণে কোনো অ্যাপ ফোনের আসল PIN/প্যাটার্ন সেভ বা বাইপাস করতে পারে না। “আনলক করো” বললে অফিসিয়াল Fingerprint/Face/PIN প্রম্পট ও Smart/Extend Unlock সেটিংস ওপেন হবে।",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(modifier = Modifier.height(6.dp))
         SettingToggleRow("Always-On Wake-Word (অপ্ট-ইন)", "“হেই মায়া” বা “হেই জার্ভিস” সাপোর্ট (মাইক ইন্ডিকেটরসহ)", prefs.wakeWordEnabled, onSetWakeWord)
         SettingToggleRow("অটো ভয়েস রিপ্লাই", "AI-এর উত্তর সাথে সাথে পড়ে শোনাবে", prefs.autoSpeakReplies, onSetAutoSpeak)

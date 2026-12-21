@@ -50,6 +50,7 @@ import com.example.ui.theme.JaraDangerRed
 fun LiveCallScreen(
     callState: LiveCallState,
     partialTranscript: String,
+    audioLevel: Float = 0f,
     onToggleMute: () -> Unit,
     onToggleSpeaker: () -> Unit,
     onInterrupt: () -> Unit,
@@ -73,11 +74,12 @@ fun LiveCallScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color(0xFF050712))
             .background(
                 Brush.radialGradient(
                     colors = listOf(
-                        ch.primaryColor.copy(alpha = if (isVoiceActive) 0.36f else 0.20f),
-                        ch.secondaryColor.copy(alpha = if (isVoiceActive) 0.22f else 0.12f),
+                        ch.primaryColor.copy(alpha = if (isVoiceActive) (0.34f + audioLevel * 0.16f) else 0.18f),
+                        ch.secondaryColor.copy(alpha = if (isVoiceActive) 0.22f else 0.11f),
                         Color(0xFF04060F)
                     )
                 )
@@ -122,6 +124,7 @@ fun LiveCallScreen(
                 primaryColor = ch.primaryColor,
                 secondaryColor = ch.secondaryColor,
                 isPulsingFast = isVoiceActive,
+                audioLevel = audioLevel,
                 ringCount = 5,
                 modifier = Modifier.size(216.dp)
             )
@@ -131,7 +134,23 @@ fun LiveCallScreen(
                 style = MaterialTheme.typography.bodyMedium,
                 color = Color(0xDDFFFFFF)
             )
+            if (!callState.isMuted) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = ch.primaryColor.copy(alpha = if (callState.isUserSpeaking) 0.28f else 0.14f),
+                    border = BorderStroke(1.dp, ch.primaryColor.copy(alpha = 0.55f))
+                ) {
+                    Text(
+                        text = if (callState.isUserSpeaking) "● এখন শুনছে (বাংলা অ্যাকুস্টিক মোড)" else "● হ্যান্ডস-ফ্রি • সর্বদা শুনতে প্রস্তুত",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ch.primaryColor,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
+            }
             if (partialTranscript.isNotBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "YOU: $partialTranscript",
                     style = MaterialTheme.typography.bodySmall,

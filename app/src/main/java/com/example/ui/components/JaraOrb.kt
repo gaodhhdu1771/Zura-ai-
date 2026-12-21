@@ -4,6 +4,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -40,8 +41,14 @@ fun JaraOrb(
     secondaryColor: Color,
     modifier: Modifier = Modifier,
     isPulsingFast: Boolean = false,
+    audioLevel: Float = 0f,
     ringCount: Int = 4
 ) {
+    val smoothAudio by animateFloatAsState(
+        targetValue = audioLevel.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+        label = "orb_audio_level"
+    )
     val transition = rememberInfiniteTransition(label = "jara_orb_pro")
     val pulseSpeed = if (isPulsingFast) 880 else 2200
     val pulse by transition.animateFloat(
@@ -98,15 +105,16 @@ fun JaraOrb(
             val minDim = size.minDimension
             val center = Offset(size.width / 2f, size.height / 2f)
             val baseRadius = (minDim * 0.225f).coerceAtLeast(1f)
-            val coreRadius = (baseRadius * pulse).coerceAtLeast(1f)
+            val energyBoost = 1f + smoothAudio * 0.28f
+            val coreRadius = (baseRadius * pulse * energyBoost).coerceAtLeast(1f)
 
-            // 1. Wide volumetric outer bloom halo
-            val outerBloomRadius = (minDim * 0.56f * pulse).coerceAtLeast(1f)
+            // 1. Wide volumetric outer bloom halo (pumps with voice!)
+            val outerBloomRadius = (minDim * 0.56f * pulse * (1f + smoothAudio * 0.22f)).coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        primaryColor.copy(alpha = if (isPulsingFast) 0.42f else 0.28f),
-                        secondaryColor.copy(alpha = if (isPulsingFast) 0.24f else 0.14f),
+                        primaryColor.copy(alpha = (if (isPulsingFast) 0.42f else 0.28f) + smoothAudio * 0.22f),
+                        secondaryColor.copy(alpha = (if (isPulsingFast) 0.24f else 0.14f) + smoothAudio * 0.14f),
                         Color.Transparent
                     ),
                     center = center,
@@ -150,13 +158,18 @@ fun JaraOrb(
             // 4. Reactive circular audio equalizer rays around the core
             val barCount = 36
             val eqInnerR = (coreRadius * 1.13f).coerceAtLeast(1f)
-            val maxBarLen = if (isPulsingFast) minDim * 0.085f else minDim * 0.028f
+            val maxBarLen = if (isPulsingFast || smoothAudio > 0.05f) {
+                minDim * (0.075f + smoothAudio * 0.11f)
+            } else {
+                minDim * 0.028f
+            }
             for (i in 0 until barCount) {
                 val angleRad = (i * (360f / barCount) + rotation * 0.22f) * PI / 180.0
                 val harmonic = (sin(eqPhase * 2f + i * 0.65f) + 1f) * 0.5f
                 val subHarmonic = (cos(eqPhase - i * 0.35f) + 1f) * 0.5f
-                val amp = if (isPulsingFast) (0.28f + 0.72f * harmonic * (0.6f + 0.4f * subHarmonic))
-                else (0.25f + 0.45f * harmonic)
+                val voiceBump = if (smoothAudio > 0.05f) smoothAudio * (0.55f + 0.45f * harmonic) else 0f
+                val amp = if (isPulsingFast) (0.28f + 0.72f * harmonic * (0.6f + 0.4f * subHarmonic) + voiceBump * 0.65f)
+                else (0.25f + 0.45f * harmonic + voiceBump)
                 val barLen = (maxBarLen * amp).coerceAtLeast(2f)
                 val start = Offset(
                     x = center.x + (cos(angleRad) * eqInnerR).toFloat(),

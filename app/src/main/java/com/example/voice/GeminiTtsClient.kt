@@ -3,6 +3,7 @@ package com.example.voice
 import android.content.Context
 import android.util.Log
 import com.example.app.isFirebaseInitialized
+import com.example.core.model.CharacterId
 import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.VoiceEmotion
@@ -42,7 +43,8 @@ class GeminiTtsClient(private val context: Context) {
         text: String,
         voiceId: String,
         emotion: VoiceEmotion,
-        preferredModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS
+        preferredModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
+        characterId: CharacterId? = null
     ): Result<Pair<File, String>> = withContext(Dispatchers.IO) {
         val preset = GoogleVoiceCatalog.find(voiceId)
         val cleanText = text.trim().take(700)
@@ -50,7 +52,8 @@ class GeminiTtsClient(private val context: Context) {
             return@withContext Result.failure(IllegalArgumentException("ফাঁকা টেক্সট পড়া যাবে না।"))
         }
 
-        val cacheKey = sha256("gm|${preferredModel.modelId}|${preset.id}|${emotion.name}|$cleanText")
+        val charTag = characterId?.name ?: "GEN"
+        val cacheKey = sha256("gm|${preferredModel.modelId}|$charTag|${preset.id}|${emotion.name}|$cleanText")
         val cachedWav = File(cacheDir(), "$cacheKey.wav")
         if (cachedWav.exists() && cachedWav.length() > 512L) {
             return@withContext Result.success(cachedWav to "${preferredModel.label} (Cached)")
@@ -64,13 +67,22 @@ class GeminiTtsClient(private val context: Context) {
 
         val emotionHint = when (emotion) {
             VoiceEmotion.JOY -> "warm, joyful, smiling, lively"
-            VoiceEmotion.CARING -> "soft, caring, affectionate, gentle, comforting"
-            VoiceEmotion.EXCITED -> "energetic, playful, expressive, dynamic"
-            VoiceEmotion.ANGRY -> "bold, dramatic, intense, commanding"
+            VoiceEmotion.CARING -> "deeply loving, tender, sweet, affectionate, gentle, comforting"
+            VoiceEmotion.EXCITED -> "energetic, playful, teasing, dynamic, expressive"
+            VoiceEmotion.ANGRY -> "bold, intense, fierce, dramatic, commanding"
             VoiceEmotion.CALM -> "calm, clear, confident, natural conversational"
         }
 
-        val prompt = "Speak naturally in fluent Bengali (with natural pronunciation for any English words) in a $emotionHint tone. Output only the spoken audio:\n$cleanText"
+        val characterActing = when (characterId) {
+            CharacterId.MAYA -> "Act as a loving, caring, warm, intelligent female companion speaking to someone dear."
+            CharacterId.FRIDAY -> "Act as a crisp, loyal, polite, ultra-efficient executive AI assistant."
+            CharacterId.JARVIS -> "Act as a sharp, composed, articulate genius tech engineer."
+            CharacterId.ULTRON -> "Act as a witty, smirking, cheeky, sarcastic best-friend/frenemy who loves playful roasting."
+            CharacterId.VENOM -> "Act as a deep, fierce, gravelly, intensely dramatic anti-hero creative director."
+            null -> ""
+        }
+
+        val prompt = "Speak naturally in fluent colloquial Bengali (with smooth pronunciation for English words) in a $emotionHint tone. $characterActing Output only the spoken audio:\n$cleanText"
 
         val modelChain = buildList {
             add(preferredModel)

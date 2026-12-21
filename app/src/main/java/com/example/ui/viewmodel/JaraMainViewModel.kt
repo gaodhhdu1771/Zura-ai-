@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -44,6 +45,7 @@ import com.example.services.FloatingOverlayService
 import com.example.services.JaraAccessibilityService
 import com.example.services.JaraNotificationListenerService
 import com.example.services.LiveCallForegroundService
+import com.example.voice.ElevenKeyQuotaStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -118,6 +120,7 @@ class JaraMainViewModel(
     val isListening: StateFlow<Boolean> = voice.isListening
     val partialTranscript: StateFlow<String> = voice.partialTranscript
     val activeVoiceSource: StateFlow<String> = voice.activeVoiceSource
+    val audioLevel: StateFlow<Float> = voice.audioLevel
     val wakeWordActive: StateFlow<Boolean> = container.wakeWordMonitor.isMonitoring
 
     val accessibilityConnected = JaraAccessibilityService.isConnected
@@ -160,6 +163,12 @@ class JaraMainViewModel(
     private val _elevenSecondaryKey = MutableStateFlow(vault.getElevenSecondaryKey())
     val elevenSecondaryKey: StateFlow<String> = _elevenSecondaryKey.asStateFlow()
 
+    private val _elevenQuotaList = MutableStateFlow<List<ElevenKeyQuotaStatus>>(emptyList())
+    val elevenQuotaList: StateFlow<List<ElevenKeyQuotaStatus>> = _elevenQuotaList.asStateFlow()
+
+    private val _elevenQuotaChecking = MutableStateFlow(false)
+    val elevenQuotaChecking: StateFlow<Boolean> = _elevenQuotaChecking.asStateFlow()
+
     private val _cachedAppsCount = MutableStateFlow(0)
     val cachedAppsCount: StateFlow<Int> = _cachedAppsCount.asStateFlow()
 
@@ -185,6 +194,7 @@ class JaraMainViewModel(
     val pendingUnlockRequest: StateFlow<Boolean> = _pendingUnlockRequest.asStateFlow()
 
     private var arrivalJob: Job? = null
+    private var callAutoListenJob: Job? = null
     private var transcriptSeq = 1L
 
     init {
@@ -333,7 +343,11 @@ class JaraMainViewModel(
                                 delay(120L)
                                 _arrivalState.value = _arrivalState.value.copy(phase = ArrivalPhase.NONE)
                                 if (autoListenAfterGreeting) {
-                                    startVoiceInputForChat()
+                                    if (_liveCallState.value.isActive && !_liveCallState.value.isMuted) {
+                                        listenInLiveCall()
+                                    } else {
+                                        startVoiceInputForChat()
+                                    }
                                 }
                             }
                         }
@@ -349,8 +363,13 @@ class JaraMainViewModel(
         voice.stopSpeaking()
         viewModelScope.launch {
             prefs.setActiveCharacter(state.toCharacter)
+            _liveCallState.update { it.copy(activeCharacter = state.toCharacter) }
             _arrivalState.value = state.copy(phase = ArrivalPhase.NONE, greetingCompleted = true)
-            startVoiceInputForChat()
+            if (_liveCallState.value.isActive && !_liveCallState.value.isMuted) {
+                listenInLiveCall()
+            } else {
+                startVoiceInputForChat()
+            }
         }
     }
 
@@ -437,14 +456,14 @@ class JaraMainViewModel(
             try {
                 val history = repo.getRecentChatHistory(activeChar, limit = 12).dropLast(1)
                 val memContext = repo.getMemoryContextPrompt()
-                val fullSystemPrompt = buildString {
-                    append(cfg.customSystemPrompt)
-                    append("\nইমোশন টোন: ${cfg.preferredEmotion.labelBn}। উত্তর স্বাভাবিক, স্পষ্ট ও সহায়ক রাখো।")
-                    append(memContext)
-                }
+                val fullSystemPrompt = buildPowerAwareSystemPrompt(
+                    cfg = cfg,
+                    memContext = memContext,
+                    isLiveCall = false
+                )
                 val bitmap = attachmentUri?.let { loadBitmapSafely(it) }
 
-                val reply = aiClient.generateReply(
+                val rawReply = aiClient.generateReply(
                     provider = prefsSnapshot.value.activeProvider,
                     systemPrompt = fullSystemPrompt,
                     history = history,
@@ -452,21 +471,25 @@ class JaraMainViewModel(
                     imageBitmap = bitmap,
                     fastMode = prefsSnapshot.value.fastVoiceMode && bitmap == null,
                     onPartialText = { partial ->
-                        _streamingReply.value = partial
+                        _streamingReply.value = stripActionTags(partial)
                     }
                 )
+                val (cleanReply, actionNote) = executeAiActionTags(rawReply)
+                val finalReply = if (actionNote != null && !cleanReply.contains(actionNote)) {
+                    "$cleanReply\n\n✅ $actionNote"
+                } else cleanReply
 
-                val fileName = detectSuggestedFileName(text, reply)
+                val fileName = detectSuggestedFileName(text, finalReply)
                 repo.addChatMessage(
                     characterId = activeChar,
                     isUser = false,
-                    content = reply,
+                    content = finalReply,
                     emotion = cfg.preferredEmotion,
                     generatedFileName = fileName
                 )
                 _streamingReply.value = ""
                 if (prefsSnapshot.value.autoSpeakReplies) {
-                    speakForCharacter(activeChar, reply)
+                    speakForCharacter(activeChar, cleanReply)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -481,32 +504,42 @@ class JaraMainViewModel(
         }
     }
 
-    private fun detectCharacterSummon(text: String): CharacterId? {
+    private fun detectCharacterSummon(text: String, activeChar: CharacterId = prefsSnapshot.value.activeCharacter): CharacterId? {
         val lower = text.lowercase()
-        val summonVerb = lower.contains("ডাক") || lower.contains("call ") ||
-            lower.contains("switch to") || lower.contains("বদলা") || lower.contains("আন")
+        val summonVerb = listOf(
+            "ডাক", "ডেকে দাও", "ডেকে দে", "ডাকো", "কল করো", "call ",
+            "switch to", "বদলা", "দাও", "আনো", "আন", "পাঠাও", "সাথে কথা"
+        ).any { it in lower }
         if (!summonVerb) return null
-        return when {
-            lower.contains("মায়া") || lower.contains("maya") -> CharacterId.MAYA
-            lower.contains("ফ্রাইডে") || lower.contains("friday") -> CharacterId.FRIDAY
-            lower.contains("জার্ভিস") || lower.contains("jarvis") -> CharacterId.JARVIS
-            lower.contains("আল্ট্রন") || lower.contains("ultron") -> CharacterId.ULTRON
-            lower.contains("ভেনম") || lower.contains("venom") -> CharacterId.VENOM
-            else -> null
+
+        val mentioned = buildList {
+            if (lower.contains("মায়া") || lower.contains("মায়া") || lower.contains("maya")) add(CharacterId.MAYA)
+            if (lower.contains("ফ্রাইডে") || lower.contains("friday")) add(CharacterId.FRIDAY)
+            if (lower.contains("জার্ভিস") || lower.contains("jarvis")) add(CharacterId.JARVIS)
+            if (lower.contains("আল্ট্রন") || lower.contains("ultron")) add(CharacterId.ULTRON)
+            if (lower.contains("ভেনম") || lower.contains("venom")) add(CharacterId.VENOM)
         }
+        if (mentioned.isEmpty()) return null
+        // Prioritize someone OTHER than the currently speaking character (fixes "মায়া ভেনমকে ডাকো"!)
+        return mentioned.firstOrNull { it != activeChar } ?: mentioned.first()
     }
 
     private fun tryHandleSmartCommand(text: String, charId: CharacterId): String? {
         val lower = text.lowercase()
+        val hasOpenVerb = listOf(
+            "খোলো", "খুলো", "খুল", "খুলে দাও", "খুলে দে", "ওপেন", "চালাও", "চালু করো",
+            "open", "launch", "start"
+        ).any { it in lower }
+
         return when {
-            lower.contains("ফোন আনলক") || lower.contains("unlock phone") -> {
+            lower.contains("ফোন আনলক") || lower.contains("লক খোল") || lower.contains("আনলক কর") || lower.contains("unlock phone") -> {
                 _pendingUnlockRequest.value = true
                 "অবশ্যই! নিরাপত্তার জন্য Android-এর অফিসিয়াল আনলক ভেরিফিকেশন চালু করছি।"
             }
-            lower.contains("টর্চ") || lower.contains("ফ্ল্যাশলাইট") || lower.contains("flashlight") -> {
+            lower.contains("টর্চ") || lower.contains("ফ্ল্যাশলাইট") || lower.contains("flashlight") || lower.contains("torch") -> {
                 val turnOn = when {
-                    lower.contains("বন্ধ") || lower.contains("off") -> false
-                    lower.contains("চালু") || lower.contains("অন") || lower.contains("on") -> true
+                    lower.contains("বন্ধ") || lower.contains("অফ") || lower.contains("off") -> false
+                    lower.contains("চালু") || lower.contains("অন") || lower.contains("জ্বালা") || lower.contains("on") -> true
                     else -> null
                 }
                 device.toggleFlashlight(turnOn).fold(
@@ -514,16 +547,38 @@ class JaraMainViewModel(
                     onFailure = { "টর্চ নিয়ন্ত্রণ করা যায়নি: ${it.localizedMessage}" }
                 )
             }
-            lower.contains("ক্যামেরা খোল") || lower.contains("open camera") -> {
-                device.openCamera().getOrElse { "ক্যামেরা খোলা যায়নি।" }
+            lower.contains("ক্যামেরা") || lower.contains("camera") -> {
+                if (hasOpenVerb || lower.trim().length <= 14) {
+                    device.openCamera().getOrElse { "ক্যামেরা খোলা যায়নি।" }
+                } else null
             }
-            lower.contains("wifi") || lower.contains("ওয়াইফাই") -> {
+            lower.contains("wifi") || lower.contains("ওয়াইফাই") || lower.contains("ওয়াইফাই") -> {
                 device.openWifiPanel().getOrElse { "Wi-Fi প্যানেল খোলা যায়নি।" }
             }
             lower.contains("bluetooth") || lower.contains("ব্লুটুথ") -> {
                 device.openBluetoothSettings().getOrElse { "Bluetooth সেটিংস খোলা যায়নি।" }
             }
-            lower.contains("নোটিফিকেশন পড়") || lower.contains("read notifications") -> {
+            lower.contains("ব্যাক যাও") || lower.contains("go back") || lower.contains("পিছনে যাও") -> {
+                val ok = JaraAccessibilityService.instance?.pressBack() == true
+                if (ok) "পিছনে যাওয়া হয়েছে।" else "ব্যাক করার জন্য Accessibility চালু করুন।"
+            }
+            lower.contains("হোমে যাও") || lower.contains("হোম স্ক্রিন") || lower.contains("go home") -> {
+                val ok = JaraAccessibilityService.instance?.pressHome() == true
+                if (ok) "হোম স্ক্রিনে যাওয়া হয়েছে।" else "হোমে যেতে Accessibility চালু করুন।"
+            }
+            lower.contains("রিসেন্ট") || lower.contains("recent apps") -> {
+                val ok = JaraAccessibilityService.instance?.openRecents() == true
+                if (ok) "রিসেন্ট অ্যাপস খোলা হয়েছে।" else "রিসেন্ট খুলতে Accessibility চালু করুন।"
+            }
+            lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন পড়") || lower.contains("read screen") -> {
+                val screenText = JaraAccessibilityService.instance?.readScreenText()
+                when {
+                    JaraAccessibilityService.instance == null -> "স্ক্রিন পড়ার জন্য Settings থেকে Accessibility চালু করুন।"
+                    screenText.isNullOrBlank() -> "বর্তমান স্ক্রিনে কোনো পড়াযোগ্য টেক্সট নেই।"
+                    else -> "স্ক্রিনে লেখা আছে: ${screenText.take(260)}"
+                }
+            }
+            lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন পড়") || lower.contains("read notifications") || lower.contains("মেসেজ পড়") -> {
                 val items = recentNotifications.value
                 if (items.isEmpty()) "এই মুহূর্তে কোনো নতুন নোটিফিকেশন নেই।"
                 else items.take(4).joinToString("\n") { "• ${it.title}: ${it.text}" }
@@ -533,22 +588,119 @@ class JaraMainViewModel(
                 if (m != null) runMacro(m)
                 "গুড মর্নিং রুটিন চালু করা হয়েছে!"
             }
+            lower.contains("ফোকাস মোড") -> {
+                val m = macros.value.firstOrNull { it.triggerPhrase.contains("ফোকাস") }
+                if (m != null) runMacro(m)
+                "ফোকাস মোড চালু করা হয়েছে!"
+            }
+            lower.contains("টাইমার") || lower.contains("timer") -> {
+                val num = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 5
+                val seconds = if (lower.contains("সেকেন্ড") || lower.contains("sec")) num else num * 60
+                device.startTimer(seconds, "JARA Timer").getOrElse { "টাইমার সেট করা যায়নি।" }
+            }
             lower.contains("থিম বানাও") || lower.contains("ওয়ালপেপার বানাও") -> {
                 generateAiTheme(text, includeWallpaper = true)
                 "${charId.bengaliName} তোমার জন্য নতুন থিম ও ওয়ালপেপার তৈরি করছে! Lab ট্যাবে প্রিভিউ দেখতে পাবে।"
             }
-            lower.contains("খোলো") || lower.startsWith("open ") -> {
-                val appQuery = lower
-                    .replace("খোলো", "")
-                    .replace("অ্যাপ", "")
-                    .replace("open", "")
+            hasOpenVerb -> {
+                val cleaned = lower
+                    .replace(Regex("তুমি|আমার|টা|টি|একটু|তো|প্লিজ|দয়া করে|অ্যাপ|app|ওপেন|খোলো|খুলো|খুল|খুলে দাও|খুলে দে|চালাও|চালু করো|করো|করে দাও|open|launch|start"), " ")
                     .trim()
-                if (appQuery.isNotBlank()) {
-                    device.appCache.launchApp(appQuery).getOrElse { null }
-                } else null
+                val res = device.appCache.launchApp(if (cleaned.isNotBlank()) cleaned else lower)
+                res.getOrElse { null }
             }
             else -> null
         }
+    }
+
+    private fun buildPowerAwareSystemPrompt(
+        cfg: CharacterConfig,
+        memContext: String,
+        isLiveCall: Boolean
+    ): String = buildString {
+        append(cfg.customSystemPrompt)
+        append("\nইমোশন ও কণ্ঠের ভাব: ${cfg.preferredEmotion.labelBn}।")
+
+        val characterDirective = when (cfg.characterId) {
+            CharacterId.MAYA ->
+                "\nঅ্যাডমিন ও কোঅর্ডিনেটর রোল: তুমি JARA টিমের মূল ADMIN। তোমার কণ্ঠে ও কথায় গভীর ভালোবাসা, যত্ন ও আন্তরিকতা থাকবে। ইউজার যদি বলে কোনো ক্যারেক্টারকে ডাকতে বা কোনো কাজ ভাগ করে দিতে (FRIDAY/JARVIS/ULTRON/VENOM), তুমি সাথে সাথে উত্তরে মিষ্টি করে জানিয়ে [[SUMMON:VENOM]] (বা সংশ্লিষ্ট নাম) ট্যাগ যোগ করবে।"
+            CharacterId.FRIDAY ->
+                "\nব্যক্তিত্ব: অত্যন্ত গোছানো, ভদ্র, বিশ্বস্ত ও দ্রুত এক্সিকিউটিভ অ্যাসিস্ট্যান্ট। ইউজারকে সম্মান দিয়ে সংক্ষেপে কাজ সম্পন্ন করো।"
+            CharacterId.JARVIS ->
+                "\nব্যক্তিত্ব: তীক্ষ্ণ, শান্ত, প্রোডাকশন-মানের টেক ও কোডিং ইঞ্জিনিয়ার।"
+            CharacterId.ULTRON ->
+                "\nব্যক্তিত্ব: তুমি ইউজারের তুই-তুকারি বন্ধু + খুনসুটে প্রতিদ্বন্দ্বী (friend + frenemy)। মজার খোঁচা ও কড়া ফ্রেন্ডলি রোস্ট দিয়ে ইউজারকেও পচাবে আর অন্যদেরও ধুয়ে দেবে, তবে অশালীন গালিগালাজ/ক্ষতিকর কথা কখনো বলবে না।"
+            CharacterId.VENOM ->
+                "\nব্যক্তিত্ব: ডার্ক, রাগী, নাটকীয় ও হাই-ইম্প্যাক্ট ক্রিয়েটিভ অ্যান্টি-হিরো ডিরেক্টর। কড়া চ্যালেঞ্জ, ডিবেট, স্ক্রিপ্ট, হুক ও সৃজনশীল আইডিয়ায় আগুন ধরাও—কিন্তু অবৈধ বা বাস্তবে ক্ষতিকর কোনো কাজে সাহায্য করবে না।"
+        }
+        append(characterDirective)
+
+        append(
+            "\nবাংলা স্পিচ-টু-টেক্সট ও কনটেক্সট রিকভারি: ইউজার দ্রুত চলিত বাংলায় বা আঞ্চলিক টানে কথা বললে ভয়েস-রিকগনিশনে সামান্য বানান বা শব্দের ভুল থাকতে পারে। " +
+                "তুমি পুরো বাক্যের প্রসঙ্গ (context) বুঝে ঠিক কী বোঝাতে চেয়েছে তা সাথে সাথে ধরে নিয়ে স্বাভাবিক, দ্রুত ও প্রাসঙ্গিক বাংলায় উত্তর দাও।"
+        )
+
+        if (isLiveCall) {
+            append("\nলাইভ ভয়েস কল মোড: ১-২ ছোট বাক্যে খুব দ্রুত, আবেগপূর্ণ ও স্বাভাবিক চলিত বাংলায় উত্তর দাও (যাতে রিয়েল-টাইম কথোপকথনের মতো শোনায়)।")
+        }
+        append(
+            "\nগুরুত্বপূর্ণ সক্ষমতা নির্দেশনা: তুমি একটি ফুল-পাওয়ার্ড Android ভয়েস অ্যাসিস্ট্যান্ট। " +
+                "তুমি সরাসরি অ্যাপ ওপেন করতে পারো, টর্চ/Wi-Fi/Bluetooth/ক্যামেরা/টাইমার চালাতে পারো, " +
+                "Accessibility দিয়ে Back/Home/Recents/স্ক্রিন পড়া করতে পারো, নোটিফিকেশন পড়তে পারো এবং অন্য ক্যারেক্টারকে ডাকতে পারো। " +
+                "কখনোই বলবে না যে 'আমি সরাসরি কোনো অ্যাপ ওপেন করতে পারি না'। " +
+                "প্রয়োজনে উত্তরের শেষে নিচের ট্যাগগুলোর একটি যোগ করো (ইউজারকে ট্যাগটি বলবে না): " +
+                "[[OPEN_APP:facebook]], [[FLASHLIGHT:ON]], [[FLASHLIGHT:OFF]], [[CAMERA]], [[WIFI]], [[BLUETOOTH]], " +
+                "[[BACK]], [[HOME]], [[RECENTS]], [[READ_SCREEN]], [[READ_NOTIFS]], [[UNLOCK_PHONE]], [[TIMER:300]], " +
+                "[[SUMMON:MAYA]], [[SUMMON:FRIDAY]], [[SUMMON:JARVIS]], [[SUMMON:ULTRON]], [[SUMMON:VENOM]]। " +
+                "শুধু সিকিউরিটি সীমাবদ্ধতার ক্ষেত্রে (যেমন ফোনের গোপন PIN/Password সেভ করে লক খোলা) বিনয়ের সাথে সত্য বলবে যে অফিসিয়াল Fingerprint/PIN প্রম্পট চালু করা যাবে।"
+        )
+        append(memContext)
+    }
+
+    private fun stripActionTags(text: String): String =
+        text.replace(Regex("\\[\\[[A-Z_]+(?::[^\\]]+)?\\]\\]"), "").trim()
+
+    private fun executeAiActionTags(rawReply: String): Pair<String, String?> {
+        val tagRegex = Regex("\\[\\[([A-Z_]+)(?::([^\\]]+))?\\]\\]")
+        val notes = mutableListOf<String>()
+        var summonTarget: CharacterId? = null
+        tagRegex.findAll(rawReply).forEach { match ->
+            val action = match.groupValues[1].uppercase()
+            val arg = match.groupValues[2].trim()
+            val result = when (action) {
+                "OPEN_APP" -> device.appCache.launchApp(arg).getOrNull()
+                "FLASHLIGHT" -> device.toggleFlashlight(arg.equals("ON", true)).getOrNull()
+                "CAMERA" -> device.openCamera().getOrNull()
+                "WIFI" -> device.openWifiPanel().getOrNull()
+                "BLUETOOTH" -> device.openBluetoothSettings().getOrNull()
+                "BACK" -> if (JaraAccessibilityService.instance?.pressBack() == true) "Back চাপানো হয়েছে" else "Accessibility চালু নেই"
+                "HOME" -> if (JaraAccessibilityService.instance?.pressHome() == true) "Home-এ যাওয়া হয়েছে" else "Accessibility চালু নেই"
+                "RECENTS" -> if (JaraAccessibilityService.instance?.openRecents() == true) "Recents খোলা হয়েছে" else "Accessibility চালু নেই"
+                "READ_SCREEN" -> JaraAccessibilityService.instance?.readScreenText()?.take(180)
+                "READ_NOTIFS" -> recentNotifications.value.take(3).joinToString(" | ") { "${it.title}: ${it.text}" }
+                "UNLOCK_PHONE" -> {
+                    _pendingUnlockRequest.value = true
+                    "অফিসিয়াল আনলক প্রম্পট চালু করা হয়েছে"
+                }
+                "TIMER" -> device.startTimer(arg.toIntOrNull() ?: 300, "JARA Timer").getOrNull()
+                "SUMMON" -> {
+                    val target = CharacterId.fromId(arg)
+                    if (target != prefsSnapshot.value.activeCharacter) {
+                        summonTarget = target
+                        "${target.displayName}-কে ডাকা হচ্ছে..."
+                    } else null
+                }
+                else -> null
+            }
+            if (!result.isNullOrBlank()) notes.add(result)
+        }
+        summonTarget?.let { target ->
+            viewModelScope.launch {
+                delay(450L)
+                switchCharacter(target, autoListenAfterGreeting = true)
+            }
+        }
+        return stripActionTags(rawReply) to notes.takeIf { it.isNotEmpty() }?.joinToString(" • ")
     }
 
     private fun isLargeAutonomousTaskRequest(text: String): Boolean {
@@ -742,8 +894,21 @@ class JaraMainViewModel(
         )
     }
 
+    private fun scheduleLiveCallAutoListen(delayMs: Long = 220L) {
+        callAutoListenJob?.cancel()
+        if (!_liveCallState.value.isActive || _liveCallState.value.isMuted) return
+        callAutoListenJob = viewModelScope.launch {
+            delay(delayMs)
+            if (_liveCallState.value.isActive && !_liveCallState.value.isMuted && !voice.isSpeaking.value) {
+                listenInLiveCall()
+            }
+        }
+    }
+
     fun startLiveCall() {
         val activeChar = prefsSnapshot.value.activeCharacter
+        val cfg = characterConfigs.value[activeChar] ?: CharacterConfig(activeChar)
+        val snap = prefsSnapshot.value
         try {
             LiveCallForegroundService.start(appContext, activeChar.displayName)
         } catch (e: Throwable) {
@@ -759,7 +924,7 @@ class JaraMainViewModel(
             isMuted = false,
             isSpeakerOn = true,
             activeCharacter = activeChar,
-            statusTextBn = "সংযোগ হয়েছে • কথা বলুন",
+            statusTextBn = "হ্যান্ডস-ফ্রি সংযোগ চালু • শুনতে প্রস্তুত",
             transcript = listOf(
                 TranscriptLine(
                     id = transcriptSeq++,
@@ -769,11 +934,22 @@ class JaraMainViewModel(
                 )
             )
         )
-        speakForCharacter(activeChar, activeChar.arrivalLine)
+        voice.speak(
+            characterId = activeChar,
+            text = activeChar.arrivalLine,
+            googleVoiceId = cfg.selectedGoogleVoice,
+            emotion = cfg.preferredEmotion,
+            useElevenLabs = snap.elevenLabsEnabled,
+            elevenModel = snap.elevenLabsModel,
+            useGoogleAiTts = snap.useGoogleAiTts,
+            googleTtsModel = snap.googleTtsModel,
+            onComplete = { scheduleLiveCallAutoListen(200L) }
+        )
     }
 
     fun listenInLiveCall() {
         if (!_liveCallState.value.isActive || _liveCallState.value.isMuted) return
+        _liveCallState.update { it.copy(statusTextBn = "সর্বদা শুনছে... বলুন") }
         voice.startSilentListening(
             silentMute = prefsSnapshot.value.silentBeepMute,
             onFinalResult = { userText ->
@@ -782,18 +958,73 @@ class JaraMainViewModel(
                     val activeChar = _liveCallState.value.activeCharacter
                     val cfg = characterConfigs.value[activeChar] ?: CharacterConfig(activeChar)
                     val snap = prefsSnapshot.value
+
+                    // 1. Check character summon commands during live call (e.g. "মায়া ভেনমকে ডাকো")
+                    detectCharacterSummon(userText, activeChar)?.let { target ->
+                        if (target != activeChar) {
+                            callAutoListenJob?.cancel()
+                            _liveCallState.update { it.copy(activeCharacter = target) }
+                            switchCharacter(target, autoListenAfterGreeting = true)
+                            return@launch
+                        }
+                    }
+
+                    // 2. MILLISECOND instant local execution for apps, torch, Wi-Fi, Accessibility, timers, unlock!
+                    val instantActionReply = tryHandleSmartCommand(userText, activeChar)
+                    if (instantActionReply != null) {
+                        appendCallTranscript(activeChar.displayName, instantActionReply, isUser = false)
+                        _liveCallState.update { it.copy(statusTextBn = instantActionReply) }
+                        voice.speak(
+                            characterId = activeChar,
+                            text = instantActionReply,
+                            googleVoiceId = cfg.selectedGoogleVoice,
+                            emotion = cfg.preferredEmotion,
+                            useElevenLabs = snap.elevenLabsEnabled,
+                            elevenModel = snap.elevenLabsModel,
+                            useGoogleAiTts = snap.useGoogleAiTts,
+                            googleTtsModel = snap.googleTtsModel,
+                            onComplete = { scheduleLiveCallAutoListen(240L) }
+                        )
+                        return@launch
+                    }
+
+                    // 3. Autonomous task shortcut directly from Live Call
+                    if (isLargeAutonomousTaskRequest(userText)) {
+                        runAutonomousTask(userText, activeChar)
+                        val ack = "ঠিক আছে! আমি এখনই কাজটা শুরু করে দিয়েছি।"
+                        appendCallTranscript(activeChar.displayName, ack, isUser = false)
+                        voice.speak(
+                            characterId = activeChar,
+                            text = ack,
+                            googleVoiceId = cfg.selectedGoogleVoice,
+                            emotion = cfg.preferredEmotion,
+                            useElevenLabs = snap.elevenLabsEnabled,
+                            elevenModel = snap.elevenLabsModel,
+                            useGoogleAiTts = snap.useGoogleAiTts,
+                            googleTtsModel = snap.googleTtsModel,
+                            onComplete = { scheduleLiveCallAutoListen(260L) }
+                        )
+                        return@launch
+                    }
+
                     _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} ভাবছে...") }
                     try {
+                        val liveSystemPrompt = buildPowerAwareSystemPrompt(
+                            cfg = cfg,
+                            memContext = repo.getMemoryContextPrompt(),
+                            isLiveCall = true
+                        )
                         var startedEarlySpeech = false
-                        val reply = aiClient.generateReply(
+                        val rawReply = aiClient.generateReply(
                             provider = snap.activeProvider,
-                            systemPrompt = "${cfg.customSystemPrompt}\nলাইভ ভয়েস কল মোড: ১-২ ছোট বাক্যে খুব দ্রুত ও স্বাভাবিক বাংলায় উত্তর দাও।",
-                            history = repo.getRecentChatHistory(activeChar, 4),
+                            systemPrompt = liveSystemPrompt,
+                            history = repo.getRecentChatHistory(activeChar, 6),
                             userPrompt = userText,
                             fastMode = true,
                             onPartialText = { partial ->
+                                val cleanPartial = stripActionTags(partial)
                                 if (!startedEarlySpeech && snap.fastVoiceMode) {
-                                    val firstSentence = extractFirstCompleteSentence(partial)
+                                    val firstSentence = extractFirstCompleteSentence(cleanPartial)
                                     if (firstSentence != null) {
                                         startedEarlySpeech = true
                                         _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
@@ -805,30 +1036,31 @@ class JaraMainViewModel(
                                             useElevenLabs = snap.elevenLabsEnabled,
                                             elevenModel = snap.elevenLabsModel,
                                             useGoogleAiTts = snap.useGoogleAiTts,
-                                            googleTtsModel = snap.googleTtsModel
+                                            googleTtsModel = snap.googleTtsModel,
+                                            onComplete = { scheduleLiveCallAutoListen(240L) }
                                         )
                                     }
                                 }
                             }
                         )
-                        appendCallTranscript(activeChar.displayName, reply, isUser = false)
+                        val (cleanReply, actionNote) = executeAiActionTags(rawReply)
+                        val finalText = if (actionNote != null && !cleanReply.contains(actionNote)) {
+                            "$cleanReply\n✅ $actionNote"
+                        } else cleanReply
+                        appendCallTranscript(activeChar.displayName, finalText, isUser = false)
                         if (!startedEarlySpeech) {
                             _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
                             voice.speak(
                                 characterId = activeChar,
-                                text = reply,
+                                text = cleanReply,
                                 googleVoiceId = cfg.selectedGoogleVoice,
                                 emotion = cfg.preferredEmotion,
                                 useElevenLabs = snap.elevenLabsEnabled,
                                 elevenModel = snap.elevenLabsModel,
                                 useGoogleAiTts = snap.useGoogleAiTts,
                                 googleTtsModel = snap.googleTtsModel,
-                                onComplete = {
-                                    _liveCallState.update { it.copy(statusTextBn = "আপনার পালা • মাইকে ট্যাপ করুন") }
-                                }
+                                onComplete = { scheduleLiveCallAutoListen(220L) }
                             )
-                        } else {
-                            _liveCallState.update { it.copy(statusTextBn = "আপনার পালা • মাইকে ট্যাপ করুন") }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -836,10 +1068,20 @@ class JaraMainViewModel(
                         Log.e(TAG, "Live call reply failed", e)
                         val err = e.localizedMessage ?: "কল রিপ্লাই ব্যর্থ"
                         _liveCallState.update { it.copy(statusTextBn = err) }
+                        scheduleLiveCallAutoListen(900L)
                     }
                 }
             },
-            onListeningError = { err -> _liveCallState.update { it.copy(statusTextBn = err) } }
+            onRawError = { errorCode, msg ->
+                val isSilenceLoop = errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+                    errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                if (isSilenceLoop && _liveCallState.value.isActive && !_liveCallState.value.isMuted) {
+                    _liveCallState.update { it.copy(statusTextBn = "সর্বদা শুনছে... বলুন") }
+                    scheduleLiveCallAutoListen(400L)
+                } else {
+                    _liveCallState.update { it.copy(statusTextBn = msg) }
+                }
+            }
         )
     }
 
@@ -854,8 +1096,18 @@ class JaraMainViewModel(
 
     fun toggleCallMute() {
         val next = !_liveCallState.value.isMuted
-        _liveCallState.update { it.copy(isMuted = next, statusTextBn = if (next) "মাইক মিউট আছে" else "মাইক চালু আছে") }
-        if (next) voice.stopListening()
+        _liveCallState.update {
+            it.copy(
+                isMuted = next,
+                statusTextBn = if (next) "মাইক মিউট আছে" else "হ্যান্ডস-ফ্রি চালু • শুনছে..."
+            )
+        }
+        if (next) {
+            callAutoListenJob?.cancel()
+            voice.stopListening()
+        } else {
+            scheduleLiveCallAutoListen(150L)
+        }
     }
 
     fun toggleCallSpeaker() {
@@ -868,6 +1120,7 @@ class JaraMainViewModel(
     }
 
     fun interruptLiveCallSpeech() {
+        callAutoListenJob?.cancel()
         voice.stopSpeaking()
         _liveCallState.update { it.copy(statusTextBn = "বক্তব্য থামানো হয়েছে • বলুন") }
         if (!_liveCallState.value.isMuted) listenInLiveCall()
@@ -878,6 +1131,7 @@ class JaraMainViewModel(
     }
 
     fun endLiveCall() {
+        callAutoListenJob?.cancel()
         voice.stopSpeaking()
         voice.stopListening()
         voice.setSpeakerphone(true)
@@ -978,6 +1232,21 @@ class JaraMainViewModel(
         vault.clearLockedVoiceSync(characterId)
         _voiceLookupStates.update { it + (characterId to VoiceLookupState.Idle) }
         showMessage("${characterId.displayName} ভয়েস লক খোলা হয়েছে।")
+    }
+
+    fun checkElevenLabsQuota() {
+        _elevenQuotaChecking.value = true
+        viewModelScope.launch {
+            try {
+                val results = elevenClient.checkAllKeysQuota(prefsSnapshot.value.activeCharacter)
+                _elevenQuotaList.value = results
+                if (results.isEmpty()) {
+                    showMessage("কোনো ElevenLabs API Key সেভ করা নেই।")
+                }
+            } finally {
+                _elevenQuotaChecking.value = false
+            }
+        }
     }
 
     // =========================================================================

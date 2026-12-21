@@ -27,6 +27,17 @@ private val ELEVEN_URL_ID_REGEX = Regex(
 )
 private val RAW_VOICE_ID_REGEX = Regex("^[A-Za-z0-9_-]{12,36}$")
 
+data class ElevenKeyQuotaStatus(
+    val keyIndex: Int,
+    val maskedKey: String,
+    val tier: String,
+    val used: Long,
+    val limit: Long,
+    val remaining: Long,
+    val isError: Boolean = false,
+    val errorText: String = ""
+)
+
 class ElevenLabsClient(
     private val context: Context,
     private val vault: SecureKeyVault
@@ -338,7 +349,8 @@ class ElevenLabsClient(
         }.distinct()
 
         var lastError: Exception = IllegalStateException("ElevenLabs synthesis failed")
-        for (rawKey in keys) {
+        val keyErrors = mutableListOf<String>()
+        for ((idx, rawKey) in keys.withIndex()) {
             val apiKey = rawKey.trim().trim('"', '\'')
             for ((modelId, useLang) in attemptConfigs) {
                 try {
@@ -360,9 +372,11 @@ class ElevenLabsClient(
                             }
                         } else {
                             val err = extractError(res.body?.string().orEmpty())
-                            lastError = IllegalStateException("HTTP ${res.code}: $err")
-                            // Auth errors won't be solved by trying another model on the same key
-                            if (res.code == 401) break
+                            lastError = IllegalStateException("Key #${idx + 1} (HTTP ${res.code}): $err")
+                            if (res.code == 401 || res.code == 403) {
+                                keyErrors.add("Key #${idx + 1}: $err")
+                                break
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -370,8 +384,45 @@ class ElevenLabsClient(
                 }
             }
         }
-        Result.failure(lastError)
+        val finalMsg = if (keyErrors.isNotEmpty()) keyErrors.joinToString(" | ") else lastError.localizedMessage.orEmpty()
+        Result.failure(IllegalStateException(finalMsg))
     }
+
+    /**
+     * Checks live remaining credit quota on every saved ElevenLabs API key using /v1/user/subscription
+     * so users can instantly verify which key is full vs empty.
+     */
+    suspend fun checkAllKeysQuota(preferredCharacter: CharacterId? = null): List<ElevenKeyQuotaStatus> =
+        withContext(Dispatchers.IO) {
+            val keys = vault.getAllElevenLabsKeys(preferredCharacter)
+            keys.mapIndexed { idx, rawKey ->
+                val apiKey = rawKey.trim().trim('"', '\'')
+                val masked = if (apiKey.length >= 10) "${apiKey.take(5)}…${apiKey.takeLast(4)}" else "****"
+                try {
+                    val req = Request.Builder()
+                        .url("https://api.elevenlabs.io/v1/user/subscription")
+                        .addHeader("xi-api-key", apiKey)
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { res ->
+                        val body = res.body?.string().orEmpty()
+                        if (!res.isSuccessful) {
+                            val msg = extractError(body)
+                            ElevenKeyQuotaStatus(idx + 1, masked, "error", 0, 0, 0, isError = true, errorText = "HTTP ${res.code}: $msg")
+                        } else {
+                            val json = JSONObject(body)
+                            val tier = json.optString("tier", "unknown")
+                            val used = json.optLong("character_count", 0L)
+                            val limit = json.optLong("character_limit", 0L)
+                            val rem = (limit - used).coerceAtLeast(0L)
+                            ElevenKeyQuotaStatus(idx + 1, masked, tier, used, limit, rem)
+                        }
+                    }
+                } catch (e: Exception) {
+                    ElevenKeyQuotaStatus(idx + 1, masked, "error", 0, 0, 0, isError = true, errorText = e.localizedMessage ?: "Network error")
+                }
+            }
+        }
 
     private fun extractError(body: String): String {
         val raw = try {
@@ -388,9 +439,9 @@ class ElevenLabsClient(
         val lower = raw.lowercase()
         return when {
             "quota" in lower || "credits remaining" in lower || "exceeds your quota" in lower ->
-                "ক্রেডিট শেষ (0 বাকি)! নতুন ElevenLabs Key দিন বা Google/ডিভাইস ভয়েস ব্যবহার করুন।"
+                "ক্রেডিট শেষ (0 বাকি)! অন্য Key দিন বা Quota চেক করুন।"
             "invalid_api_key" in lower || "unauthorized" in lower ->
-                "API Key সঠিক নয় বা মেয়াদ শেষ।"
+                "API Key সঠিক নয় বা পারমিশন নেই।"
             else -> raw
         }
     }

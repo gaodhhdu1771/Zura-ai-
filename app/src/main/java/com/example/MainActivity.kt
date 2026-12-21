@@ -166,6 +166,8 @@ private fun JaraRootApp(
     val voiceLookupStates by viewModel.voiceLookupStates.collectAsStateWithLifecycle()
     val elevenPrimary by viewModel.elevenPrimaryKey.collectAsStateWithLifecycle()
     val elevenSecondary by viewModel.elevenSecondaryKey.collectAsStateWithLifecycle()
+    val elevenQuotaList by viewModel.elevenQuotaList.collectAsStateWithLifecycle()
+    val elevenQuotaChecking by viewModel.elevenQuotaChecking.collectAsStateWithLifecycle()
     val messages by viewModel.allMessages.collectAsStateWithLifecycle()
     val memories by viewModel.memories.collectAsStateWithLifecycle()
     val customTasks by viewModel.customTasks.collectAsStateWithLifecycle()
@@ -178,6 +180,7 @@ private fun JaraRootApp(
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val isListening by viewModel.isListening.collectAsStateWithLifecycle()
     val isSpeaking by viewModel.isSpeaking.collectAsStateWithLifecycle()
+    val audioLevel by viewModel.audioLevel.collectAsStateWithLifecycle()
     val partialTranscript by viewModel.partialTranscript.collectAsStateWithLifecycle()
     val wakeWordActive by viewModel.wakeWordActive.collectAsStateWithLifecycle()
     val autonomousTask by viewModel.autonomousTask.collectAsStateWithLifecycle()
@@ -374,6 +377,7 @@ private fun JaraRootApp(
                                 activeProviderLabel = prefs.activeProvider.label,
                                 isListening = isListening,
                                 isSpeaking = isSpeaking,
+                                audioLevel = audioLevel,
                                 wakeWordActive = wakeWordActive,
                                 autonomousTask = autonomousTask,
                                 macros = macros,
@@ -479,6 +483,8 @@ private fun JaraRootApp(
                                 voiceLookupStates = voiceLookupStates,
                                 elevenPrimaryKey = elevenPrimary,
                                 elevenSecondaryKey = elevenSecondary,
+                                elevenQuotaList = elevenQuotaList,
+                                elevenQuotaChecking = elevenQuotaChecking,
                                 accessibilityConnected = accessibilityConnected,
                                 notificationConnected = notificationConnected,
                                 recentNotifications = recentNotifications,
@@ -495,6 +501,7 @@ private fun JaraRootApp(
                                 onToggleFastVoiceMode = viewModel::setFastVoiceMode,
                                 onSelectElevenModel = viewModel::setElevenLabsModel,
                                 onSaveElevenGlobalKeys = viewModel::saveElevenGlobalKeys,
+                                onCheckElevenQuota = viewModel::checkElevenLabsQuota,
                                 onSaveCharElevenKey = viewModel::saveCharacterElevenKey,
                                 onResolveAndLockVoice = viewModel::resolveAndLockElevenVoice,
                                 onTestElevenLabsVoice = viewModel::testElevenLabsVoice,
@@ -541,6 +548,7 @@ private fun JaraRootApp(
             LiveCallScreen(
                 callState = liveCallState,
                 partialTranscript = partialTranscript,
+                audioLevel = audioLevel,
                 onToggleMute = viewModel::toggleCallMute,
                 onToggleSpeaker = viewModel::toggleCallSpeaker,
                 onInterrupt = viewModel::interruptLiveCallSpeech,
@@ -555,6 +563,7 @@ private fun JaraRootApp(
             LockScreenOverlay(
                 character = prefs.activeCharacter,
                 isListening = isListening,
+                audioLevel = audioLevel,
                 statusText = if (isListening) "শুনছি..." else "কুইক ভয়েস বা আনলক নির্বাচন করুন",
                 wakeWordActive = wakeWordActive,
                 onVoiceTap = ::requestVoiceWithPermission,

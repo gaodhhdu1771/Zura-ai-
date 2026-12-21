@@ -70,6 +70,7 @@ fun HomeStudioScreen(
     activeProviderLabel: String,
     isListening: Boolean,
     isSpeaking: Boolean,
+    audioLevel: Float = 0f,
     wakeWordActive: Boolean,
     autonomousTask: AutonomousTaskState?,
     macros: List<MacroEntity>,
@@ -164,6 +165,7 @@ fun HomeStudioScreen(
                             primaryColor = activeCharacter.primaryColor,
                             secondaryColor = activeCharacter.secondaryColor,
                             isPulsingFast = isListening || isSpeaking,
+                            audioLevel = audioLevel,
                             ringCount = 4,
                             modifier = Modifier.fillMaxSize()
                         )
