@@ -56,6 +56,8 @@
         <package android:name="com.termux" />
         <package android:name="com.google.android.youtube" />
         <package android:name="com.facebook.katana" />
+        <package android:name="com.bKash.customerapp" />
+        <package android:name="com.konasl.nagad" />
     </queries>
 
     <application
@@ -99,6 +101,13 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="microphone|mediaPlayback" />
+
+        <!-- Opt-in Foreground Service for Hey Maya / Maya Wake-Word -->
+        <service
+            android:name=".services.WakeWordForegroundService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- Opt-in Floating Overlay Bubble Service -->
         <service

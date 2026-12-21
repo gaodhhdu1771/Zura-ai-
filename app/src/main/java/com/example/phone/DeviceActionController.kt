@@ -158,8 +158,19 @@ class DeviceActionController(
         return openUrl("https://www.facebook.com/reel/")
     }
 
+    fun openFacebookStoryComposer(): Result<String> {
+        val storyIntent = Intent(Intent.ACTION_VIEW, Uri.parse("fb://story/create")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val res = launchSafe(storyIntent, "Facebook Story তৈরির স্ক্রিন খোলা হয়েছে — পোস্টটি নিজে কনফার্ম করুন।")
+        if (res.isSuccess) return res
+        val appRes = appCache.launchApp("facebook")
+        if (appRes.isSuccess) return Result.success("Facebook খোলা হয়েছে — Create Story-তে ট্যাপ করুন।")
+        return openUrl("https://www.facebook.com/stories/create/")
+    }
+
     fun requestUninstallApp(appQuery: String): Result<String> {
-        val (label, pkg) = appCache.findBestPackageMatch(appQuery)
+        val (pkg, label) = appCache.findBestPackageMatch(appQuery)
             ?: return Result.failure(IllegalStateException("“$appQuery” অ্যাপটি ফোনে পাওয়া যায়নি।"))
         if (pkg == context.packageName) {
             return Result.failure(IllegalStateException("নিজের অ্যাপ এভাবে আনইনস্টল করা যাবে না।"))

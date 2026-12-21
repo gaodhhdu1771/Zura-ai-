@@ -53,8 +53,10 @@ import androidx.navigation.compose.rememberNavController
 import com.example.app.JaraContainer
 import com.example.app.JaraRoute
 import com.example.app.configureAppCheck
+import com.example.core.model.CharacterId
 import com.example.services.FloatingOverlayService
 import com.example.services.LiveCallForegroundService
+import com.example.services.WakeWordForegroundService
 import com.example.ui.components.ArrivalOverlay
 import com.example.ui.components.LockScreenOverlay
 import com.example.ui.screens.ChatScreen
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var container: JaraContainer
     private var voiceTriggerFromIntent by mutableStateOf(false)
+    private var wakeCharFromIntent by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,6 +86,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         container = JaraContainer(applicationContext)
         voiceTriggerFromIntent = intent?.getBooleanExtra(FloatingOverlayService.EXTRA_START_VOICE, false) == true
+        wakeCharFromIntent = intent?.getStringExtra(WakeWordForegroundService.EXTRA_WAKE_CHARACTER)
 
         setContent {
             val vm: JaraMainViewModel = viewModel(
@@ -108,7 +112,11 @@ class MainActivity : ComponentActivity() {
                         activity = this,
                         viewModel = vm,
                         initialVoiceTrigger = voiceTriggerFromIntent,
-                        onVoiceTriggerConsumed = { voiceTriggerFromIntent = false }
+                        initialWakeCharacter = wakeCharFromIntent,
+                        onVoiceTriggerConsumed = {
+                            voiceTriggerFromIntent = false
+                            wakeCharFromIntent = null
+                        }
                     )
                 }
             }
@@ -120,6 +128,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra(FloatingOverlayService.EXTRA_START_VOICE, false)) {
             voiceTriggerFromIntent = true
+        }
+        intent.getStringExtra(WakeWordForegroundService.EXTRA_WAKE_CHARACTER)?.let {
+            wakeCharFromIntent = it
         }
     }
 
@@ -157,6 +168,7 @@ private fun JaraRootApp(
     activity: ComponentActivity,
     viewModel: JaraMainViewModel,
     initialVoiceTrigger: Boolean,
+    initialWakeCharacter: String?,
     onVoiceTriggerConsumed: () -> Unit
 ) {
     val context = LocalContext.current
@@ -281,10 +293,17 @@ private fun JaraRootApp(
         }
     }
 
-    LaunchedEffect(initialVoiceTrigger) {
-        if (initialVoiceTrigger) {
+    LaunchedEffect(initialVoiceTrigger, initialWakeCharacter) {
+        if (initialVoiceTrigger || initialWakeCharacter != null) {
+            val targetChar = initialWakeCharacter?.let { name ->
+                CharacterId.entries.firstOrNull { it.name == name }
+            }
             onVoiceTriggerConsumed()
-            requestVoiceWithPermission()
+            if (targetChar != null && targetChar != prefs.activeCharacter) {
+                viewModel.switchCharacter(targetChar, autoListenAfterGreeting = micGranted)
+            } else if (initialVoiceTrigger) {
+                requestVoiceWithPermission()
+            }
         }
     }
 

@@ -1,7 +1,10 @@
 package com.example.ui.viewmodel
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -9,8 +12,10 @@ import android.os.Build
 import android.provider.Settings
 import android.speech.SpeechRecognizer
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.MainActivity
 import com.example.ai.GeneratedThemeBundle
 import com.example.app.JaraContainer
 import com.example.core.data.local.ChatMessageEntity
@@ -38,13 +43,16 @@ import com.example.core.model.TranscriptLine
 import com.example.core.model.TriviaQuestion
 import com.example.core.model.VoiceEmotion
 import com.example.core.model.VoiceLookupState
+import com.example.phone.BengaliCommandParser
 import com.example.phone.CachedApp
+import com.example.phone.ParsedWorkflowStep
 import com.example.phone.SecureUnlockHelper
 import com.example.phone.WallpaperTarget
 import com.example.services.FloatingOverlayService
 import com.example.services.JaraAccessibilityService
 import com.example.services.JaraNotificationListenerService
 import com.example.services.LiveCallForegroundService
+import com.example.services.WakeWordForegroundService
 import com.example.voice.ElevenKeyQuotaStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +62,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -121,7 +130,11 @@ class JaraMainViewModel(
     val partialTranscript: StateFlow<String> = voice.partialTranscript
     val activeVoiceSource: StateFlow<String> = voice.activeVoiceSource
     val audioLevel: StateFlow<Float> = voice.audioLevel
-    val wakeWordActive: StateFlow<Boolean> = container.wakeWordMonitor.isMonitoring
+    val wakeWordActive: StateFlow<Boolean> = combine(
+        container.wakeWordMonitor.isMonitoring,
+        WakeWordForegroundService.isRunning
+    ) { local, fg -> local || fg }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val accessibilityConnected = JaraAccessibilityService.isConnected
     val notificationConnected = JaraNotificationListenerService.isConnected
@@ -244,6 +257,42 @@ class JaraMainViewModel(
                     voice.clearError()
                 }
             }
+        }
+        viewModelScope.launch {
+            WakeWordForegroundService.events.collect { ev ->
+                val current = prefsSnapshot.value.activeCharacter
+                if (ev.trailingCommand.isNotBlank()) {
+                    if (ev.characterId != current) {
+                        prefs.setActiveCharacter(ev.characterId)
+                        _liveCallState.update { it.copy(activeCharacter = ev.characterId) }
+                    }
+                    sendChatMessage(ev.trailingCommand)
+                } else if (ev.characterId != current) {
+                    switchCharacter(ev.characterId, autoListenAfterGreeting = true)
+                } else if (!voice.isListening.value) {
+                    showMessage("“${ev.characterId.bengaliName}” অ্যাক্টিভ হয়েছে — শুনছি!")
+                    startVoiceInputForChat()
+                }
+            }
+        }
+        viewModelScope.launch {
+            prefsSnapshot.collect { snap ->
+                if (snap.wakeWordEnabled) {
+                    ensureWakeWordServiceSynced()
+                }
+            }
+        }
+    }
+
+    fun ensureWakeWordServiceSynced() {
+        val snap = prefsSnapshot.value
+        val hasMic = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (snap.wakeWordEnabled && hasMic && !WakeWordForegroundService.isRunning.value) {
+            container.wakeWordMonitor.setMonitoring(true)
+            WakeWordForegroundService.start(appContext)
         }
     }
 
@@ -552,117 +601,247 @@ class JaraMainViewModel(
     }
 
     private fun tryHandleSmartCommand(text: String, charId: CharacterId): String? {
-        // Support multi-step voice/chat command chains ("ইউটিউব ওপেন করে গান বাজাও তারপর হোমে যাও তারপর ফেসবুক রিলস")
-        val chainParts = text.split(Regex("\\s*(?:তারপর|এরপর|তার\\s*পর|then|and then)\\s*", RegexOption.IGNORE_CASE))
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        if (chainParts.size > 1) {
-            val stepResults = mutableListOf<String>()
-            for (part in chainParts) {
-                val r = tryHandleSingleSmartCommand(part, charId)
-                if (r != null) stepResults.add(r)
-            }
-            if (stepResults.isNotEmpty()) {
-                return stepResults.joinToString(" → ")
-            }
+        // Strip leading wake word if user spoke "মায়া ইনটুব খুলে..." in one breath
+        val stripped = container.wakeWordMonitor.detectWithCommand(text)
+            ?.second
+            ?.takeIf { it.isNotBlank() }
+            ?: text
+        val lower = BengaliCommandParser.normalize(stripped)
+
+        // Preserve existing macro & AI theme shortcuts
+        if (lower.contains("গুড মর্নিং")) {
+            val m = macros.value.firstOrNull { it.triggerPhrase.contains("গুড মর্নিং") }
+            if (m != null) runMacro(m)
+            return "গুড মর্নিং রুটিন চালু করা হয়েছে!"
         }
-        return tryHandleSingleSmartCommand(text, charId)
+        if (lower.contains("ফোকাস মোড")) {
+            val m = macros.value.firstOrNull { it.triggerPhrase.contains("ফোকাস") }
+            if (m != null) runMacro(m)
+            return "ফোকাস মোড চালু করা হয়েছে!"
+        }
+        if (lower.contains("থিম বানাও") || lower.contains("ওয়ালপেপার বানাও")) {
+            generateAiTheme(stripped, includeWallpaper = true)
+            return "${charId.bengaliName} তোমার জন্য নতুন থিম ও ওয়ালপেপার তৈরি করছে! Lab ট্যাবে প্রিভিউ দেখতে পাবে।"
+        }
+
+        val steps = BengaliCommandParser.parseWorkflow(stripped)
+        if (steps.isEmpty()) return null
+
+        if (steps.size == 1) {
+            return executeParsedStepImmediate(steps.first(), charId)
+        }
+
+        // Launch multi-step workflow asynchronously so speech/UI stay responsive immediately!
+        runParsedWorkflow(steps, charId)
+        return "ঠিক আছে! ${steps.size} ধাপের কাজ এখনই শুরু করছি — স্ক্রিনে % দেখাবে।"
     }
 
-    private fun tryHandleSingleSmartCommand(text: String, charId: CharacterId): String? {
-        val lower = text.lowercase()
-        val hasOpenVerb = listOf(
-            "খোলো", "খুলো", "খুল", "খুলে দাও", "খুলে দে", "ওপেন", "চালাও", "চালু করো",
-            "open", "launch", "start"
-        ).any { it in lower }
+    private fun runParsedWorkflow(steps: List<ParsedWorkflowStep>, charId: CharacterId) {
+        viewModelScope.launch {
+            val taskId = UUID.randomUUID().toString()
+            val stepLabels = steps.map { stepShortLabel(it) }
+            val results = mutableListOf<String>()
 
-        return when {
-            lower.contains("ফোন আনলক") || lower.contains("লক খোল") || lower.contains("আনলক কর") || lower.contains("unlock phone") -> {
-                _pendingUnlockRequest.value = true
-                "অবশ্যই! নিরাপত্তার জন্য Android-এর অফিসিয়াল আনলক ভেরিফিকেশন চালু করছি।"
-            }
-            lower.contains("স্ক্রিনশট") || lower.contains("screen shot") || lower.contains("screenshot") -> {
-                val ok = JaraAccessibilityService.instance?.takeScreenshotNow() == true
-                if (ok) "স্ক্রিনশট নেওয়া হয়েছে!" else "স্ক্রিনশট নিতে Settings থেকে Accessibility চালু করুন।"
-            }
-            lower.contains("স্ক্রল নিচ") || lower.contains("scroll down") || lower.contains("নিচে যাও") -> {
-                val ok = JaraAccessibilityService.instance?.scrollScreen("DOWN") == true
-                if (ok) "নিচে স্ক্রল করা হয়েছে।" else "স্ক্রল করতে Accessibility চালু করুন।"
-            }
-            lower.contains("স্ক্রল উপর") || lower.contains("scroll up") || lower.contains("উপরে যাও") -> {
-                val ok = JaraAccessibilityService.instance?.scrollScreen("UP") == true
-                if (ok) "উপরে স্ক্রল করা হয়েছে।" else "স্ক্রল করতে Accessibility চালু করুন।"
-            }
-            lower.contains("চাপ দিয়ে ধর") || lower.contains("চাপে ধর") || lower.contains("long press") -> {
-                val target = text.replace(Regex("চাপ দিয়ে ধরো?|চাপে ধরো?|long press|কে|এ|ওই|বাটন|অ্যাপ", RegexOption.IGNORE_CASE), "").trim()
-                val ok = JaraAccessibilityService.instance?.longPressByText(target) == true
-                if (ok) "“$target” চেপে ধরা হয়েছে।" else "লং-প্রেস করতে Accessibility চালু করুন বা স্পষ্ট নাম বলুন।"
-            }
-            (lower.contains("ডিলিট") || lower.contains("আনইনস্টল") || lower.contains("uninstall") || lower.contains("delete app")) -> {
-                val target = lower.replace(Regex("অ্যাপ|app|ডিলিট|আনইনস্টল|করো|করে দাও|দাও|delete|uninstall|সব"), "").trim()
-                if (lower.contains("সব অ্যাপ") || target.isBlank()) {
-                    "নিরাপত্তার কারণে Android সব অ্যাপ একসাথে চুপচাপ ডিলিট করতে দেয় না। নির্দিষ্ট কোনো অ্যাপের নাম বলুন, আমি আনইনস্টল ডায়ালগ খুলে দেবো!"
-                } else {
-                    device.requestUninstallApp(target).getOrElse { it.localizedMessage ?: "অ্যাপটি পাওয়া যায়নি।" }
-                }
-            }
-            (lower.contains("গান") || lower.contains("song") || lower.contains("music") || lower.contains("বাজাও")) -> {
-                val songQuery = lower
-                    .replace(Regex("ইউটিউবে?|youtube|ওপেন|করে|একটা|গান|বাজাও|চালাও|play|song|music|open|listen|প্লিজ"), " ")
-                    .trim()
-                    .ifBlank { "bangla hit song" }
-                device.playSongOnYouTube(songQuery).getOrElse { "YouTube-এ গান চালু করা যায়নি।" }
-            }
-            (lower.contains("রিলস") || lower.contains("reels")) -> {
-                device.openFacebookReels().getOrElse { "Facebook Reels খোলা যায়নি।" }
-            }
-            lower.contains("termux") || lower.contains("টার্মাক্স") || lower.contains("টারমাক্স") -> {
-                val cmd = text.replace(Regex("termux|টার্মাক্স|টারমাক্স|খোলো|ওপেন|চালাও|open", RegexOption.IGNORE_CASE), "").trim()
-                device.copyAndOpenTermux(cmd).getOrElse { "Termux খোলা যায়নি।" }
-            }
-            lower.contains("টর্চ") || lower.contains("ফ্ল্যাশলাইট") || lower.contains("flashlight") || lower.contains("torch") -> {
-                val turnOn = when {
-                    lower.contains("বন্ধ") || lower.contains("অফ") || lower.contains("off") -> false
-                    lower.contains("চালু") || lower.contains("অন") || lower.contains("জ্বালা") || lower.contains("on") -> true
-                    else -> null
-                }
-                device.toggleFlashlight(turnOn).fold(
-                    onSuccess = { it },
-                    onFailure = { "টর্চ নিয়ন্ত্রণ করা যায়নি: ${it.localizedMessage}" }
+            fun pushProgress(percent: Int, label: String, completed: Int, running: Boolean, summary: String? = null) {
+                val safePct = percent.coerceIn(0, 100)
+                _autonomousTask.value = AutonomousTaskState(
+                    id = taskId,
+                    title = "মাল্টি-স্টেপ কাজ (${steps.size} ধাপ)",
+                    characterId = charId,
+                    progressPercent = safePct,
+                    currentStepLabel = label,
+                    steps = stepLabels,
+                    completedSteps = completed,
+                    isRunning = running,
+                    generatedContent = summary
                 )
+                FloatingOverlayService.updateTaskProgress(appContext, label, safePct, visible = true)
             }
-            lower.contains("ক্যামেরা") || lower.contains("camera") -> {
-                if (hasOpenVerb || lower.trim().length <= 14) {
-                    device.openCamera().getOrElse { "ক্যামেরা খোলা যায়নি।" }
-                } else null
+
+            pushProgress(5, "ধাপ ১/${steps.size}: ${stepLabels.first()}", 0, running = true)
+
+            steps.forEachIndexed { index, step ->
+                val stepNum = index + 1
+                val stepStartPct = ((index * 100) / steps.size).coerceIn(5, 95)
+                pushProgress(stepStartPct, "ধাপ $stepNum/${steps.size}: ${stepLabels[index]}", index, running = true)
+
+                val stepResult = executeParsedStepSuspend(step)
+                results.add("$stepNum. $stepResult")
+
+                val stepEndPct = (((index + 1) * 100) / steps.size).coerceAtMost(99)
+                pushProgress(stepEndPct, "সম্পন্ন ($stepNum/${steps.size}): ${stepResult.take(34)}", index + 1, running = true)
+
+                if (index < steps.lastIndex) {
+                    val waitMs = when (step) {
+                        is ParsedWorkflowStep.PlayYouTubeSong,
+                        is ParsedWorkflowStep.OpenYouTube,
+                        is ParsedWorkflowStep.OpenFacebookReels,
+                        is ParsedWorkflowStep.OpenFacebookStory,
+                        is ParsedWorkflowStep.OpenPaymentApp,
+                        is ParsedWorkflowStep.OpenAppByName,
+                        is ParsedWorkflowStep.GoHome -> 1900L
+                        is ParsedWorkflowStep.UnsupportedYouTubeDownload -> 450L
+                        else -> 950L
+                    }
+                    delay(waitMs)
+                }
             }
-            lower.contains("wifi") || lower.contains("ওয়াইফাই") || lower.contains("ওয়াইফাই") -> {
-                device.openWifiPanel().getOrElse { "Wi-Fi প্যানেল খোলা যায়নি।" }
+
+            val summary = "মাল্টি-স্টেপ কাজ ১০০% সম্পন্ন:\n" + results.joinToString("\n")
+            pushProgress(100, "সব ধাপ সম্পন্ন! (100%)", steps.size, running = false, summary = summary)
+
+            val cfg = characterConfigs.value[charId] ?: CharacterConfig(charId)
+            repo.addChatMessage(
+                characterId = charId,
+                isUser = false,
+                content = summary,
+                emotion = cfg.preferredEmotion
+            )
+            if (prefsSnapshot.value.autoSpeakReplies) {
+                speakForCharacter(charId, "সব ${steps.size} ধাপের কাজ ১০০ শতাংশ সম্পন্ন হয়েছে।")
             }
-            lower.contains("bluetooth") || lower.contains("ব্লুটুথ") -> {
-                device.openBluetoothSettings().getOrElse { "Bluetooth সেটিংস খোলা যায়নি।" }
+        }
+    }
+
+    private fun stepShortLabel(step: ParsedWorkflowStep): String = when (step) {
+        is ParsedWorkflowStep.PlayYouTubeSong -> "YouTube: ${step.query.take(18)}"
+        ParsedWorkflowStep.OpenYouTube -> "YouTube খোলা"
+        ParsedWorkflowStep.UnsupportedYouTubeDownload -> "Download (স্কিপ)"
+        ParsedWorkflowStep.ShareCurrentScreen -> "Share ট্যাপ"
+        ParsedWorkflowStep.GoHome -> "Home"
+        ParsedWorkflowStep.GoBack -> "Back"
+        ParsedWorkflowStep.OpenRecents -> "Recents"
+        ParsedWorkflowStep.OpenFacebookReels -> "Facebook Reels"
+        ParsedWorkflowStep.OpenFacebookStory -> "Facebook Story"
+        is ParsedWorkflowStep.AnalyzeScreen -> if (step.openFacebookFirst) "Facebook অ্যানালাইসিস" else "স্ক্রিন অ্যানালাইসিস"
+        ParsedWorkflowStep.BringJaraToFront -> "JARA অ্যাপে ফেরা"
+        is ParsedWorkflowStep.OpenPaymentApp -> "${step.displayLabel} খোলা"
+        is ParsedWorkflowStep.OpenAppByName -> step.alias.take(20)
+        ParsedWorkflowStep.TakeScreenshot -> "স্ক্রিনশট"
+        is ParsedWorkflowStep.Scroll -> "স্ক্রল ${step.direction}"
+        is ParsedWorkflowStep.LongPress -> "লং-প্রেস"
+        is ParsedWorkflowStep.UninstallApp -> "আনইনস্টল: ${step.target.take(14)}"
+        is ParsedWorkflowStep.OpenTermux -> "Termux"
+        is ParsedWorkflowStep.ToggleFlashlight -> "টর্চ"
+        ParsedWorkflowStep.OpenCamera -> "ক্যামেরা"
+        ParsedWorkflowStep.OpenWifi -> "Wi-Fi"
+        ParsedWorkflowStep.OpenBluetooth -> "Bluetooth"
+        ParsedWorkflowStep.ReadNotifications -> "নোটিফিকেশন পড়া"
+        ParsedWorkflowStep.UnlockPhone -> "আনলক"
+        is ParsedWorkflowStep.StartTimer -> "টাইমার (${step.seconds}s)"
+        is ParsedWorkflowStep.RawFallback -> step.rawText.take(20)
+    }
+
+    private suspend fun executeParsedStepSuspend(step: ParsedWorkflowStep): String {
+        if (step is ParsedWorkflowStep.AnalyzeScreen && step.openFacebookFirst) {
+            device.appCache.launchApp("facebook")
+            delay(1800L)
+        }
+        return executeParsedStepImmediate(step, prefsSnapshot.value.activeCharacter)
+    }
+
+    private fun executeParsedStepImmediate(step: ParsedWorkflowStep, @Suppress("UNUSED_PARAMETER") charId: CharacterId): String {
+        return when (step) {
+            is ParsedWorkflowStep.PlayYouTubeSong ->
+                device.playSongOnYouTube(step.query).getOrElse { "YouTube-এ গান চালু করা যায়নি।" }
+
+            ParsedWorkflowStep.OpenYouTube ->
+                device.appCache.launchApp("youtube").getOrElse { "YouTube খোলা যায়নি।" }
+
+            ParsedWorkflowStep.UnsupportedYouTubeDownload ->
+                "YouTube ভিডিও ডাউনলোড তাদের নিয়মবিরুদ্ধ তাই স্কিপ করা হলো — পরের ধাপে যাচ্ছি।"
+
+            ParsedWorkflowStep.ShareCurrentScreen -> {
+                val acc = JaraAccessibilityService.instance
+                val tapped = acc?.tapByText("Share") == true || acc?.tapByText("শেয়ার") == true || acc?.tapByText("শেয়ার") == true
+                if (tapped) "স্ক্রিনে Share বাটনে ট্যাপ করা হয়েছে।"
+                else "Share বাটন অটো-ট্যাপ করতে Accessibility চালু রাখুন বা নিজে Share ট্যাপ করুন।"
             }
-            lower.contains("ব্যাক যাও") || lower.contains("go back") || lower.contains("পিছনে যাও") -> {
-                val ok = JaraAccessibilityService.instance?.pressBack() == true
-                if (ok) "পিছনে যাওয়া হয়েছে।" else "ব্যাক করার জন্য Accessibility চালু করুন।"
-            }
-            lower.contains("হোমে যাও") || lower.contains("হোম যাও") || lower.contains("হোম স্ক্রিন") || lower.contains("go home") || lower.contains("home jaw") -> {
+
+            ParsedWorkflowStep.GoHome -> {
                 val ok = JaraAccessibilityService.instance?.pressHome() == true
                 if (ok) "হোম স্ক্রিনে যাওয়া হয়েছে।" else "হোমে যেতে Accessibility চালু করুন।"
             }
-            lower.contains("রিসেন্ট") || lower.contains("recent apps") -> {
+
+            ParsedWorkflowStep.GoBack -> {
+                val ok = JaraAccessibilityService.instance?.pressBack() == true
+                if (ok) "পিছনে যাওয়া হয়েছে।" else "ব্যাক করার জন্য Accessibility চালু করুন।"
+            }
+
+            ParsedWorkflowStep.OpenRecents -> {
                 val ok = JaraAccessibilityService.instance?.openRecents() == true
                 if (ok) "রিসেন্ট অ্যাপস খোলা হয়েছে।" else "রিসেন্ট খুলতে Accessibility চালু করুন।"
             }
-            lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন দেখ") || lower.contains("read screen") -> {
-                val screenText = JaraAccessibilityService.instance?.readScreenText(maxChars = 1200)
+
+            ParsedWorkflowStep.OpenFacebookReels ->
+                device.openFacebookReels().getOrElse { "Facebook Reels খোলা যায়নি।" }
+
+            ParsedWorkflowStep.OpenFacebookStory ->
+                device.openFacebookStoryComposer().getOrElse { "Facebook Story স্ক্রিন খোলা যায়নি।" }
+
+            is ParsedWorkflowStep.AnalyzeScreen -> {
+                val txt = JaraAccessibilityService.instance?.readScreenText(maxChars = 1000)
                 when {
                     JaraAccessibilityService.instance == null -> "স্ক্রিন পড়ার জন্য Settings থেকে Accessibility চালু করুন।"
-                    screenText.isNullOrBlank() -> "বর্তমান স্ক্রিনে কোনো পড়াযোগ্য টেক্সট নেই।"
-                    else -> "স্ক্রিনে দেখা যাচ্ছে: ${screenText.take(420)}"
+                    txt.isNullOrBlank() -> "বর্তমান স্ক্রিনে পড়াযোগ্য টেক্সট পাওয়া যায়নি।"
+                    else -> "স্ক্রিনে দেখা যাচ্ছে: ${txt.take(360)}"
                 }
             }
-            lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন দেখ") || lower.contains("read notifications") || lower.contains("মেসেজ পড়") -> {
+
+            ParsedWorkflowStep.BringJaraToFront -> bringJaraToFront()
+
+            is ParsedWorkflowStep.OpenPaymentApp ->
+                device.appCache.launchApp(step.alias)
+                    .map { "$it (নিরাপত্তার জন্য PIN/পেমেন্ট নিজে কনফার্ম করবেন)" }
+                    .getOrElse { "ফোনে ${step.displayLabel} অ্যাপ পাওয়া যায়নি।" }
+
+            is ParsedWorkflowStep.OpenAppByName ->
+                device.appCache.launchApp(step.alias)
+                    .getOrElse { "ফোনে “${step.alias}” অ্যাপটি পাওয়া যায়নি।" }
+
+            ParsedWorkflowStep.TakeScreenshot -> {
+                val ok = JaraAccessibilityService.instance?.takeScreenshotNow() == true
+                if (ok) "স্ক্রিনশট নেওয়া হয়েছে!" else "স্ক্রিনশট নিতে Settings থেকে Accessibility চালু করুন।"
+            }
+
+            is ParsedWorkflowStep.Scroll -> {
+                val ok = JaraAccessibilityService.instance?.scrollScreen(step.direction) == true
+                if (ok) "${if (step.direction == "DOWN") "নিচে" else "উপরে"} স্ক্রল করা হয়েছে।"
+                else "স্ক্রল করতে Accessibility চালু করুন।"
+            }
+
+            is ParsedWorkflowStep.LongPress -> {
+                val ok = JaraAccessibilityService.instance?.longPressByText(step.target) == true
+                if (ok) "“${step.target}” চেপে ধরা হয়েছে।" else "লং-প্রেস করতে Accessibility চালু করুন বা স্পষ্ট নাম বলুন।"
+            }
+
+            is ParsedWorkflowStep.UninstallApp -> {
+                if (step.target.isBlank()) {
+                    "নিরাপত্তার কারণে Android সব অ্যাপ একসাথে চুপচাপ ডিলিট করতে দেয় না। নির্দিষ্ট কোনো অ্যাপের নাম বলুন!"
+                } else {
+                    device.requestUninstallApp(step.target).getOrElse { it.localizedMessage ?: "অ্যাপটি পাওয়া যায়নি।" }
+                }
+            }
+
+            is ParsedWorkflowStep.OpenTermux ->
+                device.copyAndOpenTermux(step.command).getOrElse { "Termux খোলা যায়নি।" }
+
+            is ParsedWorkflowStep.ToggleFlashlight ->
+                device.toggleFlashlight(step.turnOn).fold(
+                    onSuccess = { it },
+                    onFailure = { "টর্চ নিয়ন্ত্রণ করা যায়নি: ${it.localizedMessage}" }
+                )
+
+            ParsedWorkflowStep.OpenCamera ->
+                device.openCamera().getOrElse { "ক্যামেরা খোলা যায়নি।" }
+
+            ParsedWorkflowStep.OpenWifi ->
+                device.openWifiPanel().getOrElse { "Wi-Fi প্যানেল খোলা যায়নি।" }
+
+            ParsedWorkflowStep.OpenBluetooth ->
+                device.openBluetoothSettings().getOrElse { "Bluetooth সেটিংস খোলা যায়নি।" }
+
+            ParsedWorkflowStep.ReadNotifications -> {
                 JaraNotificationListenerService.ensureReboundIfEnabled(appContext)
                 val items = JaraNotificationListenerService.instance?.refreshActiveNotifications()
                     ?: recentNotifications.value
@@ -673,33 +852,28 @@ class JaraMainViewModel(
                     else -> items.take(5).joinToString("\n") { "• ${it.title}: ${it.text}" }
                 }
             }
-            lower.contains("গুড মর্নিং") -> {
-                val m = macros.value.firstOrNull { it.triggerPhrase.contains("গুড মর্নিং") }
-                if (m != null) runMacro(m)
-                "গুড মর্নিং রুটিন চালু করা হয়েছে!"
+
+            ParsedWorkflowStep.UnlockPhone -> {
+                _pendingUnlockRequest.value = true
+                "অবশ্যই! নিরাপত্তার জন্য Android-এর অফিসিয়াল আনলক ভেরিফিকেশন চালু করছি।"
             }
-            lower.contains("ফোকাস মোড") -> {
-                val m = macros.value.firstOrNull { it.triggerPhrase.contains("ফোকাস") }
-                if (m != null) runMacro(m)
-                "ফোকাস মোড চালু করা হয়েছে!"
+
+            is ParsedWorkflowStep.StartTimer ->
+                device.startTimer(step.seconds, "JARA Timer").getOrElse { "টাইমার সেট করা যায়নি।" }
+
+            is ParsedWorkflowStep.RawFallback -> "ধাপ সম্পন্ন হয়েছে: ${step.rawText.take(40)}"
+        }
+    }
+
+    private fun bringJaraToFront(): String {
+        return try {
+            val open = Intent(appContext, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
             }
-            lower.contains("টাইমার") || lower.contains("timer") -> {
-                val num = Regex("\\d+").find(lower)?.value?.toIntOrNull() ?: 5
-                val seconds = if (lower.contains("সেকেন্ড") || lower.contains("sec")) num else num * 60
-                device.startTimer(seconds, "JARA Timer").getOrElse { "টাইমার সেট করা যায়নি।" }
-            }
-            lower.contains("থিম বানাও") || lower.contains("ওয়ালপেপার বানাও") -> {
-                generateAiTheme(text, includeWallpaper = true)
-                "${charId.bengaliName} তোমার জন্য নতুন থিম ও ওয়ালপেপার তৈরি করছে! Lab ট্যাবে প্রিভিউ দেখতে পাবে।"
-            }
-            hasOpenVerb -> {
-                val cleaned = lower
-                    .replace(Regex("তুমি|আমার|টা|টি|একটু|তো|প্লিজ|দয়া করে|অ্যাপ|app|ওপেন|খোলো|খুলো|খুল|খুলে দাও|খুলে দে|চালাও|চালু করো|করো|করে দাও|open|launch|start"), " ")
-                    .trim()
-                val res = device.appCache.launchApp(if (cleaned.isNotBlank()) cleaned else lower)
-                res.getOrElse { null }
-            }
-            else -> null
+            appContext.startActivity(open)
+            "JARA AI অ্যাপে ফিরে আসা হয়েছে।"
+        } catch (_: Exception) {
+            "JARA AI সামনে আনা যায়নি।"
         }
     }
 
@@ -831,6 +1005,7 @@ class JaraMainViewModel(
                 completedSteps = 0,
                 isRunning = true
             )
+            FloatingOverlayService.updateTaskProgress(appContext, "ধাপ বিশ্লেষণ করা হচ্ছে...", 12, true)
 
             try {
                 val (steps, fileName) = try {
@@ -842,11 +1017,14 @@ class JaraMainViewModel(
                 _autonomousTask.update {
                     it?.copy(steps = steps, progressPercent = 30, currentStepLabel = steps.first(), completedSteps = 1)
                 }
+                FloatingOverlayService.updateTaskProgress(appContext, steps.first(), 30, true)
 
                 delay(350L)
+                val step2Label = steps.getOrElse(1) { "খসড়া তৈরি" }
                 _autonomousTask.update {
-                    it?.copy(progressPercent = 52, currentStepLabel = steps.getOrElse(1) { "খসড়া তৈরি" }, completedSteps = 2)
+                    it?.copy(progressPercent = 52, currentStepLabel = step2Label, completedSteps = 2)
                 }
+                FloatingOverlayService.updateTaskProgress(appContext, step2Label, 52, true)
 
                 val cfg = characterConfigs.value[characterId] ?: CharacterConfig(characterId)
                 val content = aiClient.generateReply(
@@ -856,9 +1034,11 @@ class JaraMainViewModel(
                     userPrompt = prompt,
                     onPartialText = { partial ->
                         val dynPct = (55 + (partial.length / 40)).coerceAtMost(94)
+                        val label = steps.getOrElse(2) { "কনটেন্ট তৈরি হচ্ছে..." }
                         _autonomousTask.update {
-                            it?.copy(progressPercent = dynPct, currentStepLabel = steps.getOrElse(2) { "কনটেন্ট তৈরি হচ্ছে..." })
+                            it?.copy(progressPercent = dynPct, currentStepLabel = label)
                         }
+                        FloatingOverlayService.updateTaskProgress(appContext, label, dynPct, true)
                     }
                 )
 
@@ -872,6 +1052,7 @@ class JaraMainViewModel(
                         generatedContent = content
                     )
                 }
+                FloatingOverlayService.updateTaskProgress(appContext, "সম্পন্ন!", 100, true)
 
                 repo.addChatMessage(
                     characterId = characterId,
@@ -890,6 +1071,7 @@ class JaraMainViewModel(
                         error = e.localizedMessage
                     )
                 }
+                FloatingOverlayService.updateTaskProgress(appContext, "কাজ ব্যর্থ হয়েছে", 0, false)
             }
         }
     }
@@ -1000,13 +1182,15 @@ class JaraMainViewModel(
         )
     }
 
-    private fun scheduleLiveCallAutoListen(delayMs: Long = 220L) {
+    private fun scheduleLiveCallAutoListen(delayMs: Long = 220L, allowBargeIn: Boolean = true) {
         callAutoListenJob?.cancel()
         if (!_liveCallState.value.isActive || _liveCallState.value.isMuted) return
         callAutoListenJob = viewModelScope.launch {
             delay(delayMs)
-            if (_liveCallState.value.isActive && !_liveCallState.value.isMuted && !voice.isSpeaking.value) {
-                listenInLiveCall()
+            if (_liveCallState.value.isActive && !_liveCallState.value.isMuted) {
+                if (allowBargeIn || !voice.isSpeaking.value) {
+                    listenInLiveCall(bargeIn = allowBargeIn)
+                }
             }
         }
     }
@@ -1030,7 +1214,7 @@ class JaraMainViewModel(
             isMuted = false,
             isSpeakerOn = true,
             activeCharacter = activeChar,
-            statusTextBn = "হ্যান্ডস-ফ্রি সংযোগ চালু • শুনতে প্রস্তুত",
+            statusTextBn = "ফুল-ডুপ্লেক্স চালু • কথা বলার সময়ও শুনবে",
             transcript = listOf(
                 TranscriptLine(
                     id = transcriptSeq++,
@@ -1049,15 +1233,23 @@ class JaraMainViewModel(
             elevenModel = snap.elevenLabsModel,
             useGoogleAiTts = snap.useGoogleAiTts,
             googleTtsModel = snap.googleTtsModel,
-            onComplete = { scheduleLiveCallAutoListen(200L) }
+            onComplete = { scheduleLiveCallAutoListen(180L, allowBargeIn = true) }
         )
+        // Start listening even while greeting plays (full-duplex barge-in!)
+        scheduleLiveCallAutoListen(420L, allowBargeIn = true)
     }
 
-    fun listenInLiveCall() {
+    fun listenInLiveCall(bargeIn: Boolean = true) {
         if (!_liveCallState.value.isActive || _liveCallState.value.isMuted) return
-        _liveCallState.update { it.copy(statusTextBn = "সর্বদা শুনছে... বলুন") }
+        _liveCallState.update {
+            it.copy(statusTextBn = if (voice.isSpeaking.value) "বলছে ও শুনছে... (কথা বললেই থামবে)" else "সর্বদা শুনছে... বলুন")
+        }
         voice.startSilentListening(
             silentMute = prefsSnapshot.value.silentBeepMute,
+            interruptSpeechOnStart = !bargeIn,
+            onBargeIn = {
+                _liveCallState.update { it.copy(statusTextBn = "শুনছি...") }
+            },
             onFinalResult = { userText ->
                 appendCallTranscript("YOU", userText, isUser = true)
                 viewModelScope.launch {
@@ -1075,7 +1267,7 @@ class JaraMainViewModel(
                         }
                     }
 
-                    // 2. MILLISECOND instant local execution for apps, torch, Wi-Fi, Accessibility, timers, unlock!
+                    // 2. MILLISECOND instant local execution for apps/multi-step workflows (speaks WHILE working!)
                     val instantActionReply = tryHandleSmartCommand(userText, activeChar)
                     if (instantActionReply != null) {
                         appendCallTranscript(activeChar.displayName, instantActionReply, isUser = false)
@@ -1089,8 +1281,10 @@ class JaraMainViewModel(
                             elevenModel = snap.elevenLabsModel,
                             useGoogleAiTts = snap.useGoogleAiTts,
                             googleTtsModel = snap.googleTtsModel,
-                            onComplete = { scheduleLiveCallAutoListen(240L) }
+                            onComplete = { scheduleLiveCallAutoListen(200L, allowBargeIn = true) }
                         )
+                        // Keep mic alive during speech so user can interrupt or issue the next command anytime!
+                        scheduleLiveCallAutoListen(420L, allowBargeIn = true)
                         return@launch
                     }
 
@@ -1108,8 +1302,9 @@ class JaraMainViewModel(
                             elevenModel = snap.elevenLabsModel,
                             useGoogleAiTts = snap.useGoogleAiTts,
                             googleTtsModel = snap.googleTtsModel,
-                            onComplete = { scheduleLiveCallAutoListen(260L) }
+                            onComplete = { scheduleLiveCallAutoListen(220L, allowBargeIn = true) }
                         )
+                        scheduleLiveCallAutoListen(420L, allowBargeIn = true)
                         return@launch
                     }
 
@@ -1133,7 +1328,7 @@ class JaraMainViewModel(
                                     val firstSentence = extractFirstCompleteSentence(cleanPartial)
                                     if (firstSentence != null) {
                                         startedEarlySpeech = true
-                                        _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
+                                        _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে ও শুনছে...") }
                                         voice.speak(
                                             characterId = activeChar,
                                             text = firstSentence,
@@ -1143,8 +1338,9 @@ class JaraMainViewModel(
                                             elevenModel = snap.elevenLabsModel,
                                             useGoogleAiTts = snap.useGoogleAiTts,
                                             googleTtsModel = snap.googleTtsModel,
-                                            onComplete = { scheduleLiveCallAutoListen(240L) }
+                                            onComplete = { scheduleLiveCallAutoListen(200L, allowBargeIn = true) }
                                         )
+                                        scheduleLiveCallAutoListen(420L, allowBargeIn = true)
                                     }
                                 }
                             }
@@ -1155,7 +1351,7 @@ class JaraMainViewModel(
                         } else cleanReply
                         appendCallTranscript(activeChar.displayName, finalText, isUser = false)
                         if (!startedEarlySpeech) {
-                            _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
+                            _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে ও শুনছে...") }
                             voice.speak(
                                 characterId = activeChar,
                                 text = cleanReply,
@@ -1165,8 +1361,9 @@ class JaraMainViewModel(
                                 elevenModel = snap.elevenLabsModel,
                                 useGoogleAiTts = snap.useGoogleAiTts,
                                 googleTtsModel = snap.googleTtsModel,
-                                onComplete = { scheduleLiveCallAutoListen(220L) }
+                                onComplete = { scheduleLiveCallAutoListen(180L, allowBargeIn = true) }
                             )
+                            scheduleLiveCallAutoListen(420L, allowBargeIn = true)
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -1174,16 +1371,19 @@ class JaraMainViewModel(
                         Log.e(TAG, "Live call reply failed", e)
                         val err = e.localizedMessage ?: "কল রিপ্লাই ব্যর্থ"
                         _liveCallState.update { it.copy(statusTextBn = err) }
-                        scheduleLiveCallAutoListen(900L)
+                        scheduleLiveCallAutoListen(900L, allowBargeIn = true)
                     }
                 }
             },
             onRawError = { errorCode, msg ->
                 val isSilenceLoop = errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
-                    errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
+                    errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
                 if (isSilenceLoop && _liveCallState.value.isActive && !_liveCallState.value.isMuted) {
-                    _liveCallState.update { it.copy(statusTextBn = "সর্বদা শুনছে... বলুন") }
-                    scheduleLiveCallAutoListen(400L)
+                    _liveCallState.update {
+                        it.copy(statusTextBn = if (voice.isSpeaking.value) "বলছে ও শুনছে..." else "সর্বদা শুনছে... বলুন")
+                    }
+                    scheduleLiveCallAutoListen(if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 900L else 300L, allowBargeIn = true)
                 } else {
                     _liveCallState.update { it.copy(statusTextBn = msg) }
                 }
@@ -1420,8 +1620,27 @@ class JaraMainViewModel(
 
     fun setWakeWordEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            prefs.setWakeWordEnabled(enabled)
-            container.wakeWordMonitor.setMonitoring(enabled)
+            if (enabled) {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    prefs.setWakeWordEnabled(false)
+                    container.wakeWordMonitor.setMonitoring(false)
+                    showMessage("ব্যাকগ্রাউন্ডে “মায়া” শোনার জন্য আগে মাইক্রোফোন পারমিশন দিন।")
+                    return@launch
+                }
+                prefs.setWakeWordEnabled(true)
+                container.wakeWordMonitor.setMonitoring(true)
+                WakeWordForegroundService.start(appContext)
+                showMessage("ব্যাকগ্রাউন্ড লিসেনার চালু! “মায়া” বা “হেই মায়া” বললে অ্যাক্টিভ হবে।")
+            } else {
+                prefs.setWakeWordEnabled(false)
+                container.wakeWordMonitor.setMonitoring(false)
+                WakeWordForegroundService.stop(appContext)
+                showMessage("ব্যাকগ্রাউন্ড লিসেনার বন্ধ করা হয়েছে।")
+            }
         }
     }
 

@@ -142,7 +142,12 @@ fun LiveCallScreen(
                     border = BorderStroke(1.dp, ch.primaryColor.copy(alpha = 0.55f))
                 ) {
                     Text(
-                        text = if (callState.isUserSpeaking) "● এখন শুনছে (বাংলা অ্যাকুস্টিক মোড)" else "● হ্যান্ডস-ফ্রি • সর্বদা শুনতে প্রস্তুত",
+                        text = when {
+                            callState.isUserSpeaking && callState.isAiSpeaking -> "● বলছে ও শুনছে (কথা বললেই থামবে)"
+                            callState.isUserSpeaking -> "● এখন শুনছে (বাংলা অ্যাকুস্টিক মোড)"
+                            callState.isAiSpeaking -> "● লাইভ ফুল-ডুপ্লেক্স • কথা বললেই শুনবে"
+                            else -> "● হ্যান্ডস-ফ্রি • সর্বদা শুনতে প্রস্তুত"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = ch.primaryColor,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)

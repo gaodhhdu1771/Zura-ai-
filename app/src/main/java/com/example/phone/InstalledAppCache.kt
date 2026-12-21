@@ -48,7 +48,12 @@ class InstalledAppCache(private val context: Context) {
         listOf("snapseed", "স্ন্যাপসিড") to listOf("com.niksoftware.snapseed"),
         listOf("chatgpt", "চ্যাটজিপিটি") to listOf("com.openai.chatgpt"),
         listOf("phone", "dialer", "ডায়ালার", "কল অ্যাপ") to listOf("com.google.android.dialer", "com.android.dialer"),
-        listOf("clock", "alarm", "ঘড়ি", "ঘড়ি", "ক্লক") to listOf("com.google.android.deskclock", "com.android.deskclock")
+        listOf("clock", "alarm", "ঘড়ি", "ঘড়ি", "ক্লক") to listOf("com.google.android.deskclock", "com.android.deskclock"),
+        listOf("bkash", "b kash", "বিকাশ", "বিকাস") to listOf("com.bKash.customerapp"),
+        listOf("nagad", "নগদ") to listOf("com.konasl.nagad"),
+        listOf("rocket", "রকেট") to listOf("com.dbbl.mbs.apps.main"),
+        listOf("upay", "উপায়", "উপায়") to listOf("bd.com.upay.customer"),
+        listOf("termux", "টার্মাক্স", "টারমাক্স") to listOf("com.termux")
     )
 
     fun getApps(): List<CachedApp> {

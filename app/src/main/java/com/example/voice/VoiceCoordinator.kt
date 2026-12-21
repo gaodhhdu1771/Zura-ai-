@@ -25,6 +25,7 @@ import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.VoiceEmotion
 import com.example.core.security.SecureKeyVault
+import com.example.services.WakeWordForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,6 +98,9 @@ class VoiceCoordinator(
     @Volatile
     private var femaleAssistantVoiceEnabled: Boolean = true
 
+    @Volatile
+    private var currentSpokenText: String = ""
+
     private var speakPulseJob: Job? = null
 
     fun setFemaleAssistantVoice(enabled: Boolean) {
@@ -151,6 +155,8 @@ class VoiceCoordinator(
                             }
 
                             override fun onDone(utteranceId: String?) {
+                                currentSpokenText = ""
+                                WakeWordForegroundService.currentAiSpokenText = ""
                                 _isSpeaking.value = false
                                 val cb = utteranceId?.let { pendingUtteranceCallbacks.remove(it) }
                                 if (cb != null) mainHandler.post(cb)
@@ -158,6 +164,8 @@ class VoiceCoordinator(
 
                             @Deprecated("Deprecated in Java")
                             override fun onError(utteranceId: String?) {
+                                currentSpokenText = ""
+                                WakeWordForegroundService.currentAiSpokenText = ""
                                 _isSpeaking.value = false
                                 val cb = utteranceId?.let { pendingUtteranceCallbacks.remove(it) }
                                 if (cb != null) mainHandler.post(cb)
@@ -210,6 +218,8 @@ class VoiceCoordinator(
         } catch (_: Throwable) {
         }
         pendingUtteranceCallbacks.clear()
+        currentSpokenText = ""
+        WakeWordForegroundService.currentAiSpokenText = ""
         _isSpeaking.value = false
     }
 
@@ -230,6 +240,8 @@ class VoiceCoordinator(
             onComplete?.invoke()
             return
         }
+        currentSpokenText = cleanText.lowercase()
+        WakeWordForegroundService.currentAiSpokenText = currentSpokenText
 
         val canTryEleven = useElevenLabs && vault.isVoiceLocked(characterId) &&
             vault.getAllElevenLabsKeys(characterId).isNotEmpty()
@@ -371,6 +383,8 @@ class VoiceCoordinator(
                         }
                     }
                     setOnCompletionListener { player ->
+                        currentSpokenText = ""
+                        WakeWordForegroundService.currentAiSpokenText = ""
                         _isSpeaking.value = false
                         try {
                             player.release()
@@ -382,6 +396,8 @@ class VoiceCoordinator(
                     }
                     setOnErrorListener { player, what, extra ->
                         Log.w(TAG, "MediaPlayer error what=$what extra=$extra")
+                        currentSpokenText = ""
+                        WakeWordForegroundService.currentAiSpokenText = ""
                         _isSpeaking.value = false
                         try {
                             player.release()
@@ -506,9 +522,11 @@ class VoiceCoordinator(
     fun startSilentListening(
         silentMute: Boolean = true,
         languageTag: String = "bn-BD",
+        interruptSpeechOnStart: Boolean = true,
         onFinalResult: (String) -> Unit,
         onListeningError: ((String) -> Unit)? = null,
-        onRawError: ((Int, String) -> Unit)? = null
+        onRawError: ((Int, String) -> Unit)? = null,
+        onBargeIn: (() -> Unit)? = null
     ) {
         mainHandler.post {
             try {
@@ -535,10 +553,11 @@ class VoiceCoordinator(
                     return@post
                 }
 
-                if (_isSpeaking.value) stopSpeaking()
+                if (interruptSpeechOnStart && _isSpeaking.value) stopSpeaking()
                 destroyRecognizerImmediate()
+                WakeWordForegroundService.setForegroundMicBusy(context, true)
 
-                if (silentMute) muteBeepStreamsSafely()
+                if (silentMute && !_isSpeaking.value) muteBeepStreamsSafely()
 
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
                 speechRecognizer = recognizer
@@ -564,6 +583,7 @@ class VoiceCoordinator(
                     override fun onError(error: Int) {
                         _isListening.value = false
                         _audioLevel.value = 0f
+                        WakeWordForegroundService.setForegroundMicBusy(context, false)
                         restoreBeepStreamsSafely()
                         val msg = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH -> "কিছু শোনা যায়নি, আবার বলুন।"
@@ -583,18 +603,36 @@ class VoiceCoordinator(
 
                     override fun onResults(results: Bundle?) {
                         _isListening.value = false
+                        WakeWordForegroundService.setForegroundMicBusy(context, false)
                         restoreBeepStreamsSafely()
                         val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
                         val text = candidates.firstOrNull { it.isNotBlank() }.orEmpty()
                         _partialTranscript.value = ""
-                        // Zero-delay handoff directly to AI pipeline
-                        if (text.isNotBlank()) onFinalResult(text)
+                        if (text.isBlank()) return
+                        // Ignore AI speaker self-echo when listening in barge-in mode
+                        if (_isSpeaking.value && isLikelyEcho(text)) return
+                        if (_isSpeaking.value) {
+                            stopSpeaking()
+                            onBargeIn?.invoke()
+                        }
+                        // Zero-delay handoff directly to AI/command pipeline
+                        onFinalResult(text)
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull().orEmpty()
+                        if (partial.isBlank()) return
+                        if (_isSpeaking.value) {
+                            // Barge-in instantly when real non-echo user speech is detected while AI is speaking!
+                            if (partial.length >= 4 && !isLikelyEcho(partial)) {
+                                stopSpeaking()
+                                onBargeIn?.invoke()
+                            } else {
+                                return
+                            }
+                        }
                         _partialTranscript.value = partial
                     }
 
@@ -625,6 +663,15 @@ class VoiceCoordinator(
         }
     }
 
+    private fun isLikelyEcho(candidate: String): Boolean {
+        val ai = currentSpokenText
+        if (ai.isBlank()) return false
+        val words = candidate.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+        if (words.isEmpty()) return false
+        val matched = words.count { ai.contains(it) }
+        return matched.toFloat() / words.size.toFloat() >= 0.65f
+    }
+
     private fun destroyRecognizerImmediate() {
         try {
             speechRecognizer?.stopListening()
@@ -636,6 +683,7 @@ class VoiceCoordinator(
         }
         speechRecognizer = null
         _isListening.value = false
+        WakeWordForegroundService.setForegroundMicBusy(context, false)
         if (!_isSpeaking.value) _audioLevel.value = 0f
     }
 
