@@ -49,7 +49,8 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .build()
@@ -112,6 +113,7 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
         history: List<ChatMessageEntity>,
         userPrompt: String,
         imageBitmap: Bitmap? = null,
+        fastMode: Boolean = false,
         onPartialText: ((String) -> Unit)? = null
     ): String {
         return when (provider) {
@@ -120,6 +122,7 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
                 history = history,
                 userPrompt = userPrompt,
                 imageBitmap = imageBitmap,
+                fastMode = fastMode,
                 onPartialText = onPartialText
             )
             AiProviderType.GEMINI_CUSTOM -> generateViaGeminiCustomKey(
@@ -151,10 +154,19 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
         history: List<ChatMessageEntity>,
         userPrompt: String,
         imageBitmap: Bitmap?,
+        fastMode: Boolean,
         onPartialText: ((String) -> Unit)?
     ): String {
-        val primary = buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemPrompt)
-        val fallback = buildFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemPrompt)
+        val primary = if (fastMode && imageBitmap == null) {
+            buildFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemPrompt)
+        } else {
+            buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemPrompt)
+        }
+        val fallback = if (fastMode && imageBitmap == null) {
+            buildFirebaseModel("gemini-4-hydrogen", ThinkingLevel.LOW, systemPrompt)
+        } else {
+            buildFirebaseModel("gemini-3.5-flash-lite", ThinkingLevel.MINIMAL, systemPrompt)
+        }
 
         val chatHistory: List<Content> = history.takeLast(12).map { msg ->
             content(role = if (msg.isUser) "user" else "model") {

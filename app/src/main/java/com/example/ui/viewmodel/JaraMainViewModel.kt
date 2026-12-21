@@ -28,6 +28,7 @@ import com.example.core.model.CharacterId
 import com.example.core.model.ConnectionStatus
 import com.example.core.model.DiagnosticItem
 import com.example.core.model.ElevenLabsModel
+import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.LiveCallState
 import com.example.core.model.PermissionStatusItem
@@ -301,6 +302,7 @@ class JaraMainViewModel(
             useElevenLabs = snapshot.elevenLabsEnabled,
             elevenModel = snapshot.elevenLabsModel,
             useGoogleAiTts = snapshot.useGoogleAiTts,
+            googleTtsModel = snapshot.googleTtsModel,
             onComplete = {
                 arrivalJob = viewModelScope.launch {
                     prefs.setActiveCharacter(target)
@@ -321,13 +323,14 @@ class JaraMainViewModel(
                         useElevenLabs = snapshot.elevenLabsEnabled,
                         elevenModel = snapshot.elevenLabsModel,
                         useGoogleAiTts = snapshot.useGoogleAiTts,
+                        googleTtsModel = snapshot.googleTtsModel,
                         onComplete = {
                             viewModelScope.launch {
                                 _arrivalState.value = _arrivalState.value.copy(
                                     phase = ArrivalPhase.LISTENING_READY,
                                     greetingCompleted = true
                                 )
-                                delay(450L)
+                                delay(120L)
                                 _arrivalState.value = _arrivalState.value.copy(phase = ArrivalPhase.NONE)
                                 if (autoListenAfterGreeting) {
                                     startVoiceInputForChat()
@@ -447,6 +450,7 @@ class JaraMainViewModel(
                     history = history,
                     userPrompt = text.ifBlank { "এই ছবিটি বিস্তারিত বাংলায় ব্যাখ্যা করো।" },
                     imageBitmap = bitmap,
+                    fastMode = prefsSnapshot.value.fastVoiceMode && bitmap == null,
                     onPartialText = { partial ->
                         _streamingReply.value = partial
                     }
@@ -702,18 +706,39 @@ class JaraMainViewModel(
             emotion = cfg.preferredEmotion,
             useElevenLabs = snap.elevenLabsEnabled,
             elevenModel = snap.elevenLabsModel,
-            useGoogleAiTts = snap.useGoogleAiTts
+            useGoogleAiTts = snap.useGoogleAiTts,
+            googleTtsModel = snap.googleTtsModel
         )
     }
 
     fun testGoogleVoice(voiceId: String, emotion: VoiceEmotion = VoiceEmotion.CARING) {
+        val snap = prefsSnapshot.value
         val preset = GoogleVoiceCatalog.find(voiceId)
-        val sample = "হ্যালো! আমি ${preset.displayName}, Google এর ফ্রি AI কণ্ঠে তোমার সাথে কথা বলছি।"
+        val sample = "হ্যালো! আমি ${preset.displayName}, ${snap.googleTtsModel.label} কণ্ঠে তোমার সাথে কথা বলছি।"
         voice.speakWithGooglePreset(
             text = sample,
             googleVoiceId = preset.id,
             emotion = emotion,
-            useGoogleAiTts = prefsSnapshot.value.useGoogleAiTts
+            useGoogleAiTts = snap.useGoogleAiTts,
+            googleTtsModel = snap.googleTtsModel
+        )
+    }
+
+    fun testElevenLabsVoice(characterId: CharacterId) {
+        val snap = prefsSnapshot.value
+        val cfg = characterConfigs.value[characterId] ?: CharacterConfig(characterId)
+        if (!vault.isVoiceLocked(characterId)) {
+            showMessage("আগে ${characterId.displayName}-এর Voice ID যাচাই ও লক করুন।")
+            return
+        }
+        if (vault.getAllElevenLabsKeys(characterId).isEmpty()) {
+            showMessage("আগে ElevenLabs API Key সেভ করুন।")
+            return
+        }
+        voice.testElevenLabsVoice(
+            characterId = characterId,
+            elevenModel = snap.elevenLabsModel,
+            emotion = cfg.preferredEmotion
         )
     }
 
@@ -756,29 +781,55 @@ class JaraMainViewModel(
                 viewModelScope.launch {
                     val activeChar = _liveCallState.value.activeCharacter
                     val cfg = characterConfigs.value[activeChar] ?: CharacterConfig(activeChar)
+                    val snap = prefsSnapshot.value
                     _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} ভাবছে...") }
                     try {
+                        var startedEarlySpeech = false
                         val reply = aiClient.generateReply(
-                            provider = prefsSnapshot.value.activeProvider,
-                            systemPrompt = "${cfg.customSystemPrompt}\nলাইভ ভয়েস কল মোড: ২-৩ বাক্যে সংক্ষিপ্ত ও স্বাভাবিক বাংলায় উত্তর দাও।",
-                            history = repo.getRecentChatHistory(activeChar, 6),
-                            userPrompt = userText
-                        )
-                        appendCallTranscript(activeChar.displayName, reply, isUser = false)
-                        _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
-                        val snap = prefsSnapshot.value
-                        voice.speak(
-                            characterId = activeChar,
-                            text = reply,
-                            googleVoiceId = cfg.selectedGoogleVoice,
-                            emotion = cfg.preferredEmotion,
-                            useElevenLabs = snap.elevenLabsEnabled,
-                            elevenModel = snap.elevenLabsModel,
-                            useGoogleAiTts = snap.useGoogleAiTts,
-                            onComplete = {
-                                _liveCallState.update { it.copy(statusTextBn = "আপনার পালা • মাইকে ট্যাপ করুন") }
+                            provider = snap.activeProvider,
+                            systemPrompt = "${cfg.customSystemPrompt}\nলাইভ ভয়েস কল মোড: ১-২ ছোট বাক্যে খুব দ্রুত ও স্বাভাবিক বাংলায় উত্তর দাও।",
+                            history = repo.getRecentChatHistory(activeChar, 4),
+                            userPrompt = userText,
+                            fastMode = true,
+                            onPartialText = { partial ->
+                                if (!startedEarlySpeech && snap.fastVoiceMode) {
+                                    val firstSentence = extractFirstCompleteSentence(partial)
+                                    if (firstSentence != null) {
+                                        startedEarlySpeech = true
+                                        _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
+                                        voice.speak(
+                                            characterId = activeChar,
+                                            text = firstSentence,
+                                            googleVoiceId = cfg.selectedGoogleVoice,
+                                            emotion = cfg.preferredEmotion,
+                                            useElevenLabs = snap.elevenLabsEnabled,
+                                            elevenModel = snap.elevenLabsModel,
+                                            useGoogleAiTts = snap.useGoogleAiTts,
+                                            googleTtsModel = snap.googleTtsModel
+                                        )
+                                    }
+                                }
                             }
                         )
+                        appendCallTranscript(activeChar.displayName, reply, isUser = false)
+                        if (!startedEarlySpeech) {
+                            _liveCallState.update { it.copy(statusTextBn = "${activeChar.displayName} বলছে...") }
+                            voice.speak(
+                                characterId = activeChar,
+                                text = reply,
+                                googleVoiceId = cfg.selectedGoogleVoice,
+                                emotion = cfg.preferredEmotion,
+                                useElevenLabs = snap.elevenLabsEnabled,
+                                elevenModel = snap.elevenLabsModel,
+                                useGoogleAiTts = snap.useGoogleAiTts,
+                                googleTtsModel = snap.googleTtsModel,
+                                onComplete = {
+                                    _liveCallState.update { it.copy(statusTextBn = "আপনার পালা • মাইকে ট্যাপ করুন") }
+                                }
+                            )
+                        } else {
+                            _liveCallState.update { it.copy(statusTextBn = "আপনার পালা • মাইকে ট্যাপ করুন") }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -874,30 +925,51 @@ class JaraMainViewModel(
         viewModelScope.launch { prefs.setUseGoogleAiTts(enabled) }
     }
 
+    fun setGoogleTtsModel(model: GoogleTtsModel) {
+        viewModelScope.launch {
+            prefs.setGoogleTtsModel(model)
+            showMessage("Google ভয়েস মডেল এখন ${model.label}")
+        }
+    }
+
+    fun setFastVoiceMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setFastVoiceMode(enabled)
+            showMessage(if (enabled) "ফাস্ট ভয়েস রেসপন্স মোড চালু" else "সাধারণ কোয়ালিটি মোড চালু")
+        }
+    }
+
     fun setElevenLabsModel(model: ElevenLabsModel) {
         viewModelScope.launch { prefs.setElevenLabsModel(model) }
     }
 
     fun saveElevenGlobalKeys(primary: String, secondary: String) {
-        vault.saveElevenPrimaryKey(primary)
-        vault.saveElevenSecondaryKey(secondary)
-        _elevenPrimaryKey.value = primary.trim()
-        _elevenSecondaryKey.value = secondary.trim()
+        val cleanP = primary.trim().trim('"', '\'')
+        val cleanS = secondary.trim().trim('"', '\'')
+        vault.saveElevenPrimaryKey(cleanP)
+        vault.saveElevenSecondaryKey(cleanS)
+        _elevenPrimaryKey.value = cleanP
+        _elevenSecondaryKey.value = cleanS
         showMessage("ElevenLabs গ্লোবাল Key এনক্রিপ্ট করে সেভ হয়েছে।")
     }
 
     fun saveCharacterElevenKey(characterId: CharacterId, apiKey: String) {
-        vault.saveCharacterElevenKey(characterId, apiKey)
+        vault.saveCharacterElevenKey(characterId, apiKey.trim().trim('"', '\''))
         showMessage("${characterId.displayName} এর আলাদা ElevenLabs Key সেভ হয়েছে।")
     }
 
     fun resolveAndLockElevenVoice(characterId: CharacterId, idOrUrl: String) {
         _voiceLookupStates.update { it + (characterId to VoiceLookupState.Searching) }
         viewModelScope.launch {
-            val state = elevenClient.resolveAndLockVoice(characterId, idOrUrl)
+            val state = elevenClient.resolveAndLockVoice(
+                characterId = characterId,
+                rawIdOrUrl = idOrUrl,
+                preferredModel = prefsSnapshot.value.elevenLabsModel
+            )
             _voiceLookupStates.update { it + (characterId to state) }
             if (state is VoiceLookupState.Verified) {
-                showMessage("${characterId.displayName} ভয়েস স্থায়ীভাবে লক হয়েছে: ${state.voiceName}")
+                prefs.setElevenLabsEnabled(true)
+                showMessage("${characterId.displayName} ভয়েস স্থায়ীভাবে লক ও চালু হয়েছে: ${state.voiceName}")
             }
         }
     }
@@ -1268,11 +1340,22 @@ class JaraMainViewModel(
         DiagnosticItem("সংরক্ষিত এনক্রিপ্টেড Keys", "${vault.countStoredKeys()} keys", true),
         DiagnosticItem("App Cache (Instant Launch)", "${_cachedAppsCount.value} apps cached", _cachedAppsCount.value > 0),
         DiagnosticItem("Active AI Engine", prefsSnapshot.value.activeProvider.label, true),
+        DiagnosticItem("Google TTS Model", prefsSnapshot.value.googleTtsModel.modelId, true),
+        DiagnosticItem("Fast Voice Pipeline", if (prefsSnapshot.value.fastVoiceMode) "ON (Flash-Lite)" else "Standard", true),
         DiagnosticItem("ElevenLabs Voice Model", prefsSnapshot.value.elevenLabsModel.modelId, true),
         DiagnosticItem("Locked Voices", "${CharacterId.entries.count { vault.isVoiceLocked(it) }} / 5 locked", true),
         DiagnosticItem("Live Call Service", if (LiveCallForegroundService.isServiceRunning.value) "Running" else "Standby", true),
         DiagnosticItem("Android SDK", "API ${Build.VERSION.SDK_INT}", true)
     )
+
+    private fun extractFirstCompleteSentence(partial: String): String? {
+        val trimmed = partial.trim()
+        if (trimmed.length < 18) return null
+        val delimiters = charArrayOf('।', '.', '?', '!', '\n')
+        val idx = trimmed.indexOfAny(delimiters)
+        if (idx < 14) return null
+        return trimmed.substring(0, idx + 1).trim().takeIf { it.isNotBlank() }
+    }
 
     suspend fun loadBitmapSafely(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
         try {

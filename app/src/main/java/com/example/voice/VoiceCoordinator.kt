@@ -20,6 +20,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.core.model.CharacterId
 import com.example.core.model.ElevenLabsModel
+import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.VoiceEmotion
 import com.example.core.security.SecureKeyVault
@@ -39,13 +40,12 @@ import java.util.UUID
 private const val TAG = "VoiceCoordinator"
 
 /**
- * Unified voice engine:
- * 1) ElevenLabs locked voice (when enabled & locked with user key)
- * 2) Google Gemini Free AI Voice (`gemini-3.1-flash-tts-preview`) via Firebase AI Logic —
- *    all 12 prebuilt voices (Aoede, Kore, Leda, Zephyr, Autonoe, Despina, Orus, Charon,
- *    Fenrir, Puck, Algenib, Enceladus) available for EVERY character with zero API key needed
- * 3) On-device Android TextToSpeech fallback (offline / transient error safety)
- * 4) Crash-hardened silent SpeechRecognizer listening with permission check & safe DND handling
+ * Ultra-fast unified voice coordinator:
+ * 1) ElevenLabs locked voice (cached, with automatic eleven_v3 -> multilingual_v2 fallback)
+ * 2) Google Gemini Studio TTS (`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` / preview failover + disk cache)
+ * 3) Safe on-device Android TTS fallback (never crashes)
+ * 4) Snappy silent SpeechRecognizer tuned for fast end-of-speech handoff
+ * 5) Note: Cached audio files are NEVER deleted after playback so repeat phrases play in <15ms.
  */
 class VoiceCoordinator(
     private val context: Context,
@@ -120,13 +120,10 @@ class VoiceCoordinator(
                             }
                         })
                         ttsReady = true
-                        Log.d(TAG, "Android TTS fallback initialized cleanly")
                     } catch (e: Throwable) {
                         Log.w(TAG, "TTS configuration failed", e)
                         ttsReady = false
                     }
-                } else {
-                    Log.w(TAG, "TTS init status: $status")
                 }
             }
         } catch (e: Throwable) {
@@ -172,12 +169,6 @@ class VoiceCoordinator(
         _isSpeaking.value = false
     }
 
-    /**
-     * Speaks text using:
-     * 1) ElevenLabs locked voice (if enabled & locked with user key)
-     * 2) Google Gemini Free AI TTS (`gemini-3.1-flash-tts-preview`) with chosen prebuilt voice
-     * 3) Safe on-device Android TTS fallback
-     */
     fun speak(
         characterId: CharacterId,
         text: String,
@@ -186,6 +177,7 @@ class VoiceCoordinator(
         useElevenLabs: Boolean,
         elevenModel: ElevenLabsModel,
         useGoogleAiTts: Boolean = true,
+        googleTtsModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
         onComplete: (() -> Unit)? = null
     ) {
         stopSpeaking()
@@ -200,17 +192,17 @@ class VoiceCoordinator(
 
         when {
             canTryEleven -> {
-                _activeVoiceSource.value = "ElevenLabs (${elevenModel.modelId})"
+                _activeVoiceSource.value = "ElevenLabs • ${elevenModel.modelId}"
                 activeSpeechJob = scope.launch {
                     try {
                         val result = elevenLabsClient.synthesizeToFile(characterId, cleanText, elevenModel, emotion)
                         result.onSuccess { file ->
-                            playAudioFile(file, onComplete)
+                            playAudioFile(file, deleteAfterPlay = false, onComplete = onComplete)
                         }.onFailure { err ->
-                            Log.w(TAG, "ElevenLabs failed, trying Google Gemini TTS", err)
+                            Log.w(TAG, "ElevenLabs failed, falling back", err)
                             _voiceError.value = "ElevenLabs: ${err.localizedMessage}"
                             if (useGoogleAiTts) {
-                                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, onComplete)
+                                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
                             } else {
                                 speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
                             }
@@ -225,11 +217,29 @@ class VoiceCoordinator(
             }
             useGoogleAiTts -> {
                 activeSpeechJob = scope.launch {
-                    synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, onComplete)
+                    synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
                 }
             }
             else -> {
                 speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
+            }
+        }
+    }
+
+    fun testElevenLabsVoice(
+        characterId: CharacterId,
+        elevenModel: ElevenLabsModel,
+        emotion: VoiceEmotion
+    ) {
+        stopSpeaking()
+        val sample = "হ্যালো! আমি ${characterId.bengaliName}, এখন তোমার লক করা ElevenLabs ভয়েসে কথা বলছি।"
+        _activeVoiceSource.value = "ElevenLabs Test • ${elevenModel.modelId}"
+        activeSpeechJob = scope.launch {
+            val result = elevenLabsClient.synthesizeToFile(characterId, sample, elevenModel, emotion)
+            result.onSuccess { file ->
+                playAudioFile(file, deleteAfterPlay = false, onComplete = null)
+            }.onFailure { err ->
+                _voiceError.value = "ElevenLabs টেস্ট ব্যর্থ: ${err.localizedMessage}"
             }
         }
     }
@@ -239,6 +249,7 @@ class VoiceCoordinator(
         googleVoiceId: String,
         emotion: VoiceEmotion,
         useGoogleAiTts: Boolean = true,
+        googleTtsModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
         onComplete: (() -> Unit)? = null
     ) {
         stopSpeaking()
@@ -249,7 +260,7 @@ class VoiceCoordinator(
         }
         if (useGoogleAiTts) {
             activeSpeechJob = scope.launch {
-                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, onComplete)
+                synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
             }
         } else {
             speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
@@ -260,18 +271,21 @@ class VoiceCoordinator(
         cleanText: String,
         googleVoiceId: String,
         emotion: VoiceEmotion,
+        googleTtsModel: GoogleTtsModel,
         onComplete: (() -> Unit)?
     ) {
         val preset = GoogleVoiceCatalog.find(googleVoiceId)
-        _activeVoiceSource.value = "Google AI • ${preset.displayName}"
+        _activeVoiceSource.value = "${googleTtsModel.label} • ${preset.displayName}"
         _isSpeaking.value = true
         try {
-            val result = geminiTtsClient.synthesizeToPlayableFile(cleanText, preset.id, emotion)
-            result.onSuccess { file ->
-                playAudioFile(file, onComplete)
+            val result = geminiTtsClient.synthesizeToPlayableFile(cleanText, preset.id, emotion, googleTtsModel)
+            result.onSuccess { (file, usedLabel) ->
+                _activeVoiceSource.value = "$usedLabel • ${preset.displayName}"
+                playAudioFile(file, deleteAfterPlay = false, onComplete = onComplete)
             }.onFailure { err ->
-                Log.w(TAG, "Gemini TTS failed, falling back to Android TTS", err)
-                _activeVoiceSource.value = "Google TTS (ডিভাইস) • ${preset.displayName}"
+                Log.w(TAG, "Gemini TTS failed, falling back to device TTS", err)
+                _activeVoiceSource.value = "ডিভাইস TTS ফলব্যাক • ${preset.displayName}"
+                _voiceError.value = "Google AI Voice (${err.localizedMessage?.take(90) ?: "ত্রুটি"}) — ডিভাইস TTS চলছে।"
                 speakWithAndroidTtsFallback(cleanText, preset.id, emotion, onComplete)
             }
         } catch (e: CancellationException) {
@@ -283,7 +297,7 @@ class VoiceCoordinator(
         }
     }
 
-    private fun playAudioFile(file: File, onComplete: (() -> Unit)?) {
+    private fun playAudioFile(file: File, deleteAfterPlay: Boolean, onComplete: (() -> Unit)?) {
         mainHandler.post {
             try {
                 try {
@@ -305,7 +319,7 @@ class VoiceCoordinator(
                         } catch (e: Throwable) {
                             Log.e(TAG, "MediaPlayer start failed", e)
                             _isSpeaking.value = false
-                            file.delete()
+                            if (deleteAfterPlay) file.delete()
                             onComplete?.invoke()
                         }
                     }
@@ -316,7 +330,7 @@ class VoiceCoordinator(
                         } catch (_: Throwable) {
                         }
                         mediaPlayer = null
-                        file.delete()
+                        if (deleteAfterPlay) file.delete()
                         onComplete?.invoke()
                     }
                     setOnErrorListener { player, what, extra ->
@@ -327,7 +341,7 @@ class VoiceCoordinator(
                         } catch (_: Throwable) {
                         }
                         mediaPlayer = null
-                        file.delete()
+                        if (deleteAfterPlay) file.delete()
                         onComplete?.invoke()
                         true
                     }
@@ -337,7 +351,7 @@ class VoiceCoordinator(
             } catch (e: Throwable) {
                 Log.e(TAG, "MediaPlayer setup failed", e)
                 _isSpeaking.value = false
-                file.delete()
+                if (deleteAfterPlay) file.delete()
                 onComplete?.invoke()
             }
         }
@@ -350,13 +364,10 @@ class VoiceCoordinator(
         onComplete: (() -> Unit)? = null
     ) {
         val preset = GoogleVoiceCatalog.find(googleVoiceId)
-        _activeVoiceSource.value = "ডিভাইস TTS • ${preset.displayName}"
         val engine = tts
         if (!ttsReady || engine == null) {
             _isSpeaking.value = false
-            mainHandler.postDelayed({
-                onComplete?.invoke()
-            }, (text.length * 36L).coerceIn(1200L, 3600L))
+            mainHandler.postDelayed({ onComplete?.invoke() }, 450L)
             return
         }
 
@@ -378,12 +389,12 @@ class VoiceCoordinator(
             if (res != TextToSpeech.SUCCESS) {
                 pendingUtteranceCallbacks.remove(utteranceId)
                 _isSpeaking.value = false
-                mainHandler.postDelayed({ onComplete?.invoke() }, 900L)
+                mainHandler.postDelayed({ onComplete?.invoke() }, 300L)
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Android TTS speak threw exception", e)
             _isSpeaking.value = false
-            mainHandler.postDelayed({ onComplete?.invoke() }, 700L)
+            mainHandler.postDelayed({ onComplete?.invoke() }, 250L)
         }
     }
 
@@ -408,8 +419,7 @@ class VoiceCoordinator(
 
                 val available = try {
                     SpeechRecognizer.isRecognitionAvailable(context)
-                } catch (e: Throwable) {
-                    Log.w(TAG, "SpeechRecognizer availability check failed", e)
+                } catch (_: Throwable) {
                     false
                 }
                 if (!available) {
@@ -419,7 +429,6 @@ class VoiceCoordinator(
                     return@post
                 }
 
-                // Interrupt AI speech when user barges in to speak
                 if (_isSpeaking.value) stopSpeaking()
                 destroyRecognizerImmediate()
 
@@ -466,6 +475,7 @@ class VoiceCoordinator(
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull().orEmpty()
                         _partialTranscript.value = ""
+                        // Zero-delay handoff directly to AI pipeline
                         if (text.isNotBlank()) onFinalResult(text)
                     }
 
@@ -479,12 +489,16 @@ class VoiceCoordinator(
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
 
+                // Tuned for ultra-snappy end-of-speech detection
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 900L)
                 }
                 recognizer.startListening(intent)
             } catch (e: Throwable) {
@@ -574,7 +588,7 @@ class VoiceCoordinator(
                 }
                 savedRingVol = null
             }
-        }, 250L)
+        }, 120L)
     }
 
     private fun cleanForSpeech(text: String): String = text

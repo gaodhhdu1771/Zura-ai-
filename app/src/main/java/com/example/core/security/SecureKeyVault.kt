@@ -13,6 +13,9 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private const val TAG = "SecureKeyVault"
 private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -31,6 +34,12 @@ class SecureKeyVault(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val voiceLockPrefs: SharedPreferences =
         context.getSharedPreferences(VOICE_LOCK_PREFS, Context.MODE_PRIVATE)
+    private val _changes = MutableStateFlow(0L)
+    val changes: StateFlow<Long> = _changes.asStateFlow()
+
+    private fun notifyChanged() {
+        _changes.value = _changes.value + 1L
+    }
 
     private fun getOrCreateSecretKey(): SecretKey? {
         return try {
@@ -92,9 +101,11 @@ class SecureKeyVault(context: Context) {
     }
 
     fun saveSecretSync(key: String, value: String): Boolean {
-        val cleanValue = value.trim()
+        val cleanValue = value.trim().trim('"', '\'')
         val encrypted = encrypt(cleanValue) ?: return false
-        return vaultPrefs.edit().putString(key, encrypted).commit()
+        val ok = vaultPrefs.edit().putString(key, encrypted).commit()
+        if (ok) notifyChanged()
+        return ok
     }
 
     fun getSecret(key: String): String = decrypt(vaultPrefs.getString(key, null))
@@ -152,11 +163,14 @@ class SecureKeyVault(context: Context) {
 
     // Permanent synchronous Voice Lock (survives force-stop & restart until user explicitly changes)
     fun lockVoiceSync(characterId: CharacterId, voiceId: String, voiceName: String): Boolean {
-        return voiceLockPrefs.edit()
-            .putString("voice_id_${characterId.name}", voiceId.trim())
+        val cleanId = voiceId.trim()
+        val ok = voiceLockPrefs.edit()
+            .putString("voice_id_${characterId.name}", cleanId)
             .putString("voice_name_${characterId.name}", voiceName.trim())
-            .putBoolean("voice_locked_${characterId.name}", voiceId.isNotBlank())
+            .putBoolean("voice_locked_${characterId.name}", cleanId.isNotBlank())
             .commit()
+        if (ok) notifyChanged()
+        return ok
     }
 
     fun getLockedVoiceId(characterId: CharacterId): String =
@@ -170,11 +184,13 @@ class SecureKeyVault(context: Context) {
             getLockedVoiceId(characterId).isNotBlank()
 
     fun clearLockedVoiceSync(characterId: CharacterId): Boolean {
-        return voiceLockPrefs.edit()
+        val ok = voiceLockPrefs.edit()
             .remove("voice_id_${characterId.name}")
             .remove("voice_name_${characterId.name}")
             .putBoolean("voice_locked_${characterId.name}", false)
             .commit()
+        if (ok) notifyChanged()
+        return ok
     }
 
     fun isKeystoreHealthy(): Boolean = getOrCreateSecretKey() != null

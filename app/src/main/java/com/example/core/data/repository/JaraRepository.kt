@@ -12,7 +12,7 @@ import com.example.core.model.CharacterId
 import com.example.core.model.VoiceEmotion
 import com.example.core.security.SecureKeyVault
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
 import org.json.JSONArray
 
 class JaraRepository(
@@ -26,7 +26,7 @@ class JaraRepository(
     val artifacts: Flow<List<SavedArtifactEntity>> = db.artifactDao().observeAll()
 
     fun observeCharacterConfigs(): Flow<Map<CharacterId, CharacterConfig>> =
-        db.characterConfigDao().observeAll().map { rows ->
+        combine(db.characterConfigDao().observeAll(), vault.changes) { rows, _ ->
             val byId = rows.associateBy { CharacterId.fromId(it.characterId) }
             CharacterId.entries.associateWith { id ->
                 val row = byId[id]

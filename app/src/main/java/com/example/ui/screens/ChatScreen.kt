@@ -351,7 +351,7 @@ fun ChatScreen(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "সব ১২টি Google Gemini ভয়েস (কোনো API Key লাগবে না)",
+                            text = "সব ১৩টি Google Gemini Studio ভয়েস (Auto-Failover সহ)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

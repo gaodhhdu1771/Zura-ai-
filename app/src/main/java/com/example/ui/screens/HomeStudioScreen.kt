@@ -112,8 +112,12 @@ fun HomeStudioScreen(
                     modifier = Modifier
                         .matchParentSize()
                         .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0x66060A18), Color(0xBB070B1C), Color(0xEB070B1C))
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    activeCharacter.primaryColor.copy(alpha = if (isListening || isSpeaking) 0.34f else 0.20f),
+                                    activeCharacter.secondaryColor.copy(alpha = 0.14f),
+                                    Color(0xD8060A18)
+                                )
                             )
                         )
                 )
@@ -147,11 +151,11 @@ fun HomeStudioScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Box(
                         modifier = Modifier
-                            .size(180.dp)
+                            .size(214.dp)
                             .clickable(onClick = onStartVoice)
                             .testTag("home_orb_button"),
                         contentAlignment = Alignment.Center
@@ -160,7 +164,7 @@ fun HomeStudioScreen(
                             primaryColor = activeCharacter.primaryColor,
                             secondaryColor = activeCharacter.secondaryColor,
                             isPulsingFast = isListening || isSpeaking,
-                            ringCount = 3,
+                            ringCount = 4,
                             modifier = Modifier.fillMaxSize()
                         )
                     }

@@ -13,6 +13,7 @@ import com.example.core.model.AppThemeId
 import com.example.core.model.CharacterId
 import com.example.core.model.CustomPaletteOverride
 import com.example.core.model.ElevenLabsModel
+import com.example.core.model.GoogleTtsModel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -23,6 +24,8 @@ data class JaraPrefsSnapshot(
     val activeProvider: AiProviderType = AiProviderType.GEMINI_FIREBASE,
     val elevenLabsEnabled: Boolean = false,
     val useGoogleAiTts: Boolean = true,
+    val googleTtsModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
+    val fastVoiceMode: Boolean = true,
     val elevenLabsModel: ElevenLabsModel = ElevenLabsModel.ELEVEN_V3,
     val activeTheme: AppThemeId = AppThemeId.CRYSTAL_GLASS,
     val darkModeOverride: String = "AUTO", // "AUTO", "DARK", "LIGHT"
@@ -40,6 +43,8 @@ class JaraPreferences(private val context: Context) {
         val ACTIVE_PROVIDER = stringPreferencesKey("active_provider")
         val ELEVEN_ENABLED = booleanPreferencesKey("eleven_enabled")
         val USE_GOOGLE_AI_TTS = booleanPreferencesKey("use_google_ai_tts")
+        val GOOGLE_TTS_MODEL = stringPreferencesKey("google_tts_model")
+        val FAST_VOICE_MODE = booleanPreferencesKey("fast_voice_mode")
         val ELEVEN_MODEL = stringPreferencesKey("eleven_model")
         val ACTIVE_THEME = stringPreferencesKey("active_theme")
         val DARK_MODE = stringPreferencesKey("dark_mode_override")
@@ -80,6 +85,10 @@ class JaraPreferences(private val context: Context) {
             } ?: AiProviderType.GEMINI_FIREBASE,
             elevenLabsEnabled = prefs[Keys.ELEVEN_ENABLED] ?: false,
             useGoogleAiTts = prefs[Keys.USE_GOOGLE_AI_TTS] ?: true,
+            googleTtsModel = GoogleTtsModel.entries.firstOrNull {
+                it.modelId == prefs[Keys.GOOGLE_TTS_MODEL]
+            } ?: GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
+            fastVoiceMode = prefs[Keys.FAST_VOICE_MODE] ?: true,
             elevenLabsModel = ElevenLabsModel.entries.firstOrNull {
                 it.modelId == prefs[Keys.ELEVEN_MODEL]
             } ?: ElevenLabsModel.ELEVEN_V3,
@@ -110,6 +119,14 @@ class JaraPreferences(private val context: Context) {
 
     suspend fun setUseGoogleAiTts(enabled: Boolean) {
         context.jaraDataStore.edit { it[Keys.USE_GOOGLE_AI_TTS] = enabled }
+    }
+
+    suspend fun setGoogleTtsModel(model: GoogleTtsModel) {
+        context.jaraDataStore.edit { it[Keys.GOOGLE_TTS_MODEL] = model.modelId }
+    }
+
+    suspend fun setFastVoiceMode(enabled: Boolean) {
+        context.jaraDataStore.edit { it[Keys.FAST_VOICE_MODE] = enabled }
     }
 
     suspend fun setElevenLabsModel(model: ElevenLabsModel) {

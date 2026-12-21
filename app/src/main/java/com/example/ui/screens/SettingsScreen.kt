@@ -59,6 +59,7 @@ import com.example.core.model.CharacterId
 import com.example.core.model.ConnectionStatus
 import com.example.core.model.DiagnosticItem
 import com.example.core.model.ElevenLabsModel
+import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.PermissionStatusItem
 import com.example.core.model.ProviderConfig
@@ -91,10 +92,13 @@ fun SettingsScreen(
     onTestProvider: (AiProviderType) -> Unit,
     onToggleElevenLabs: (Boolean) -> Unit,
     onToggleGoogleAiTts: (Boolean) -> Unit,
+    onSelectGoogleTtsModel: (GoogleTtsModel) -> Unit,
+    onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
     onSaveElevenGlobalKeys: (String, String) -> Unit,
     onSaveCharElevenKey: (CharacterId, String) -> Unit,
     onResolveAndLockVoice: (CharacterId, String) -> Unit,
+    onTestElevenLabsVoice: (CharacterId) -> Unit,
     onUnlockVoice: (CharacterId) -> Unit,
     onAssignGoogleVoice: (CharacterId, String) -> Unit,
     onTestGoogleVoice: (String, VoiceEmotion) -> Unit,
@@ -149,10 +153,13 @@ fun SettingsScreen(
                         onTestProvider = onTestProvider,
                         onToggleElevenLabs = onToggleElevenLabs,
                         onToggleGoogleAiTts = onToggleGoogleAiTts,
+                        onSelectGoogleTtsModel = onSelectGoogleTtsModel,
+                        onToggleFastVoiceMode = onToggleFastVoiceMode,
                         onSelectElevenModel = onSelectElevenModel,
                         onSaveElevenGlobalKeys = onSaveElevenGlobalKeys,
                         onSaveCharElevenKey = onSaveCharElevenKey,
                         onResolveAndLockVoice = onResolveAndLockVoice,
+                        onTestElevenLabsVoice = onTestElevenLabsVoice,
                         onUnlockVoice = onUnlockVoice,
                         onAssignGoogleVoice = onAssignGoogleVoice,
                         onTestGoogleVoice = onTestGoogleVoice,
@@ -213,10 +220,13 @@ private fun AiAndVoiceSettingsSection(
     onTestProvider: (AiProviderType) -> Unit,
     onToggleElevenLabs: (Boolean) -> Unit,
     onToggleGoogleAiTts: (Boolean) -> Unit,
+    onSelectGoogleTtsModel: (GoogleTtsModel) -> Unit,
+    onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
     onSaveElevenGlobalKeys: (String, String) -> Unit,
     onSaveCharElevenKey: (CharacterId, String) -> Unit,
     onResolveAndLockVoice: (CharacterId, String) -> Unit,
+    onTestElevenLabsVoice: (CharacterId) -> Unit,
     onUnlockVoice: (CharacterId) -> Unit,
     onAssignGoogleVoice: (CharacterId, String) -> Unit,
     onTestGoogleVoice: (String, VoiceEmotion) -> Unit,
@@ -354,7 +364,7 @@ private fun AiAndVoiceSettingsSection(
             ) {
                 SectionHeader(
                     title = "ElevenLabs স্থায়ী Voice Lock",
-                    subtitle = "ডিফল্ট eleven_v3 (language_code: \"bn\")",
+                    subtitle = "মডেল: ${prefs.elevenLabsModel.modelId} (ব্যর্থ হলে multilingual_v2 অটো-ফলব্যাক)",
                     icon = Icons.Rounded.RecordVoiceOver,
                     modifier = Modifier.weight(1f)
                 )
@@ -427,6 +437,9 @@ private fun AiAndVoiceSettingsSection(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button(
                     onClick = {
+                        if (globalPrimary.isNotBlank() || globalSecondary.isNotBlank()) {
+                            onSaveElevenGlobalKeys(globalPrimary, globalSecondary)
+                        }
                         if (charKey.isNotBlank()) onSaveCharElevenKey(selectedChar, charKey)
                         onResolveAndLockVoice(selectedChar, charVoiceInput)
                     },
@@ -445,7 +458,21 @@ private fun AiAndVoiceSettingsSection(
 
             if (cCfg.lockedElevenVoiceId.isNotBlank()) {
                 Spacer(modifier = Modifier.height(6.dp))
-                StatusPill("Locked: ${cCfg.lockedElevenVoiceName.ifBlank { cCfg.lockedElevenVoiceId }}", isPositive = true)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill("Locked: ${cCfg.lockedElevenVoiceName.ifBlank { cCfg.lockedElevenVoiceId }}", isPositive = true)
+                    FilledTonalButton(
+                        onClick = { onTestElevenLabsVoice(selectedChar) },
+                        modifier = Modifier.testTag("test_eleven_voice_btn")
+                    ) {
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Test")
+                    }
+                }
             }
 
             when (val lookup = voiceLookupStates[selectedChar]) {
@@ -487,7 +514,7 @@ private fun AiAndVoiceSettingsSection(
             }
         }
 
-        // Google Gemini Free AI Voices (12 prebuilt voices for ALL characters)
+        // Google Gemini Studio AI Voices (13 prebuilt voices + model switcher)
         GlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -495,8 +522,8 @@ private fun AiAndVoiceSettingsSection(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 SectionHeader(
-                    title = "Google ফ্রি AI ভয়েস (১২টি)",
-                    subtitle = "gemini-3.1-flash-tts-preview • কোনো API Key ছাড়াই সব ক্যারেক্টারে",
+                    title = "Google AI স্টুডিও ভয়েস (১৩টি)",
+                    subtitle = "${prefs.googleTtsModel.modelId} • অটো-ফেইলওভার ও ডিস্ক ক্যাশ",
                     icon = Icons.Rounded.RecordVoiceOver,
                     modifier = Modifier.weight(1f)
                 )
@@ -506,13 +533,39 @@ private fun AiAndVoiceSettingsSection(
                     modifier = Modifier.testTag("toggle_google_ai_tts")
                 )
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Google ভয়েস মডেল বেছে নিন", style = MaterialTheme.typography.labelLarge)
+            Spacer(modifier = Modifier.height(4.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(GoogleTtsModel.entries.size) { i ->
+                    val model = GoogleTtsModel.entries[i]
+                    FilterChip(
+                        selected = prefs.googleTtsModel == model,
+                        onClick = { onSelectGoogleTtsModel(model) },
+                        label = { Text(model.label) },
+                        modifier = Modifier.testTag("google_tts_model_${model.name.lowercase()}")
+                    )
+                }
+            }
+            Text(
+                text = prefs.googleTtsModel.badgeBn,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingToggleRow(
+                title = "আল্ট্রা-ফাস্ট ভয়েস রেসপন্স মোড",
+                subtitle = "Flash-Lite + প্রথম বাক্য থেকেই তাৎক্ষণিক কথা বলা শুরু (ক্যাশড প্লেব্যাক <15ms)",
+                checked = prefs.fastVoiceMode,
+                onCheckedChange = onToggleFastVoiceMode
+            )
             Spacer(modifier = Modifier.height(6.dp))
             StatusPill(
                 text = "${selectedChar.displayName} → $charGoogleVoice",
                 isPositive = true
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text("মেয়েদের কণ্ঠ (Female • ৬টি)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Text("মেয়েদের কণ্ঠ (Female • ৭টি)", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.height(6.dp))
             GoogleVoiceCatalog.femaleVoices.forEach { preset ->
                 VoicePresetRow(

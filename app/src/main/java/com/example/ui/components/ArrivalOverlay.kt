@@ -1,9 +1,16 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -32,10 +40,10 @@ import com.example.core.model.ArrivalPhase
 import com.example.core.model.ArrivalState
 
 /**
- * Full-screen clean character switch arrival experience:
+ * Full-screen luminous character arrival experience:
  * Phase 1 (WARNING): Current character delivers playful Bengali warning.
- * Phase 2 (ARRIVING): Pure pulsing glow, concentric energy rings, big Orb, character name & greeting.
- * Phase 3 (LISTENING_READY): Only unlocked AFTER greeting speech completes.
+ * Phase 2 (ARRIVING): Breathing volumetric glow backdrop, multi-layer pulsing Orb, name & greeting.
+ * Phase 3 (LISTENING_READY): Unlocked immediately AFTER greeting completes.
  */
 @Composable
 fun ArrivalOverlay(
@@ -47,6 +55,16 @@ fun ArrivalOverlay(
     } else {
         arrivalState.toCharacter
     }
+    val glowAnim = rememberInfiniteTransition(label = "arrival_glow")
+    val auraAlpha by glowAnim.animateFloat(
+        initialValue = 0.24f,
+        targetValue = 0.44f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "arrival_aura_alpha"
+    )
 
     AnimatedVisibility(
         visible = arrivalState.phase != ArrivalPhase.NONE,
@@ -59,9 +77,9 @@ fun ArrivalOverlay(
                 .background(
                     Brush.radialGradient(
                         colors = listOf(
-                            activeChar.primaryColor.copy(alpha = 0.28f),
-                            activeChar.secondaryColor.copy(alpha = 0.16f),
-                            Color(0xF5050712)
+                            activeChar.primaryColor.copy(alpha = auraAlpha),
+                            activeChar.secondaryColor.copy(alpha = auraAlpha * 0.65f),
+                            Color(0xF6040611)
                         )
                     )
                 )
@@ -75,7 +93,8 @@ fun ArrivalOverlay(
             ) {
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = activeChar.primaryColor.copy(alpha = 0.18f)
+                    color = activeChar.primaryColor.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, activeChar.primaryColor.copy(alpha = 0.55f))
                 ) {
                     Text(
                         text = when (arrivalState.phase) {
@@ -85,22 +104,22 @@ fun ArrivalOverlay(
                             ArrivalPhase.NONE -> ""
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = activeChar.primaryColor,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(24.dp))
 
                 JaraOrb(
                     primaryColor = activeChar.primaryColor,
                     secondaryColor = activeChar.secondaryColor,
-                    isPulsingFast = arrivalState.phase == ArrivalPhase.ARRIVING,
-                    ringCount = 4,
-                    modifier = Modifier.size(250.dp)
+                    isPulsingFast = arrivalState.phase == ArrivalPhase.ARRIVING || arrivalState.phase == ArrivalPhase.LISTENING_READY,
+                    ringCount = 5,
+                    modifier = Modifier.size(278.dp)
                 )
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
                     text = activeChar.displayName,
@@ -118,8 +137,9 @@ fun ArrivalOverlay(
                 Spacer(modifier = Modifier.height(22.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xCC11172E),
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color(0xCC0D1328),
+                    border = BorderStroke(1.dp, activeChar.primaryColor.copy(alpha = 0.42f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -131,15 +151,18 @@ fun ArrivalOverlay(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(28.dp))
+                Spacer(modifier = Modifier.height(26.dp))
 
                 Button(
                     onClick = onDismiss,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = activeChar.primaryColor.copy(alpha = 0.22f),
+                        containerColor = activeChar.primaryColor.copy(alpha = 0.28f),
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.testTag("arrival_skip_button")
+                    border = BorderStroke(1.dp, activeChar.primaryColor.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("arrival_skip_button")
                 ) {
                     Text(
                         text = if (arrivalState.greetingCompleted) "কথা বলুন" else "এগিয়ে যান"

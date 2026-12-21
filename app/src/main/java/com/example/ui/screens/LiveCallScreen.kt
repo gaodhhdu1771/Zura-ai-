@@ -69,12 +69,17 @@ fun LiveCallScreen(
     val sec = callState.callDurationSec % 60
     val timerLabel = String.format("%02d:%02d", min, sec)
 
+    val isVoiceActive = callState.isAiSpeaking || callState.isUserSpeaking
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                Brush.verticalGradient(
-                    listOf(ch.secondaryColor.copy(alpha = 0.25f), Color(0xFF060916), Color(0xFF04060F))
+                Brush.radialGradient(
+                    colors = listOf(
+                        ch.primaryColor.copy(alpha = if (isVoiceActive) 0.36f else 0.20f),
+                        ch.secondaryColor.copy(alpha = if (isVoiceActive) 0.22f else 0.12f),
+                        Color(0xFF04060F)
+                    )
                 )
             )
     ) {
@@ -111,14 +116,14 @@ fun LiveCallScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             JaraOrb(
                 primaryColor = ch.primaryColor,
                 secondaryColor = ch.secondaryColor,
-                isPulsingFast = callState.isAiSpeaking || callState.isUserSpeaking,
-                ringCount = 4,
-                modifier = Modifier.size(190.dp)
+                isPulsingFast = isVoiceActive,
+                ringCount = 5,
+                modifier = Modifier.size(216.dp)
             )
 
             Text(
