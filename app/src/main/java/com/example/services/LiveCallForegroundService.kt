@@ -69,8 +69,20 @@ class LiveCallForegroundService : Service() {
                     return START_NOT_STICKY
                 }
             }
+            null -> {
+                acquireWakeLock()
+                val started = startForegroundSafely("MAYA")
+                if (started) {
+                    _isServiceRunning.value = true
+                    startTimer("MAYA")
+                } else {
+                    releaseWakeLock()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+            }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun startForegroundSafely(charName: String): Boolean {

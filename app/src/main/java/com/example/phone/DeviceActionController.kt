@@ -1,6 +1,8 @@
 package com.example.phone
 
 import android.app.WallpaperManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -14,11 +16,13 @@ import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.URLEncoder
 
 private const val TAG = "DeviceActionController"
 
@@ -107,6 +111,102 @@ class DeviceActionController(
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         "Floating Bubble পারমিশন পেজ খোলা হয়েছে।"
     )
+
+    fun openTtsSettings(): Result<String> = launchSafe(
+        Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        "System TTS সেটিংস খোলা হয়েছে (এখান থেকে বাংলা ভয়েস প্যাক ডাউনলোড করুন)।"
+    )
+
+    fun openInstallTtsData(): Result<String> = launchSafe(
+        Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        "TTS ভয়েস প্যাক ডাউনলোড স্ক্রিন খোলা হয়েছে।"
+    ).recoverCatching {
+        openTtsSettings().getOrThrow()
+    }
+
+    fun openBatteryOptimizationSettings(): Result<String> = launchSafe(
+        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        "ব্যাটারি অপটিমাইজেশন সেটিংস খোলা হয়েছে — JARA AI-কে Unrestricted করুন।"
+    )
+
+    fun playSongOnYouTube(query: String): Result<String> {
+        val cleanQuery = query.trim().ifBlank { "bangla popular song" }
+        val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+        // Try YouTube app direct search first, then browser fallback
+        val ytAppIntent = Intent(Intent.ACTION_SEARCH).apply {
+            `package` = "com.google.android.youtube"
+            putExtra("query", cleanQuery)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val ytRes = launchSafe(ytAppIntent, "YouTube-এ গান চালু হচ্ছে: $cleanQuery")
+        if (ytRes.isSuccess) return ytRes
+        return launchSafe(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            "YouTube-এ খোঁজা হচ্ছে: $cleanQuery"
+        )
+    }
+
+    fun openFacebookReels(): Result<String> {
+        val fbReelsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("fb://reels")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val res = launchSafe(fbReelsIntent, "Facebook Reels খোলা হয়েছে।")
+        if (res.isSuccess) return res
+        val appRes = appCache.launchApp("facebook")
+        if (appRes.isSuccess) return Result.success("Facebook খোলা হয়েছে — Reels ট্যাবে যেতে পারেন।")
+        return openUrl("https://www.facebook.com/reel/")
+    }
+
+    fun requestUninstallApp(appQuery: String): Result<String> {
+        val (label, pkg) = appCache.findBestPackageMatch(appQuery)
+            ?: return Result.failure(IllegalStateException("“$appQuery” অ্যাপটি ফোনে পাওয়া যায়নি।"))
+        if (pkg == context.packageName) {
+            return Result.failure(IllegalStateException("নিজের অ্যাপ এভাবে আনইনস্টল করা যাবে না।"))
+        }
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return launchSafe(intent, "Android আনইনস্টল কনফার্মেশন ডায়ালগ খোলা হয়েছে ($label)।")
+    }
+
+    fun copyToClipboard(label: String, text: String) {
+        try {
+            val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cb?.setPrimaryClip(ClipData.newPlainText(label, text))
+        } catch (_: Exception) {
+        }
+    }
+
+    fun saveHtmlAndPreview(fileName: String, htmlContent: String): Result<String> {
+        val safeName = if (fileName.endsWith(".html", ignoreCase = true)) fileName else "$fileName.html"
+        val file = saveTextArtifact(safeName, htmlContent).getOrElse { return Result.failure(it) }
+        return try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "text/html")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            Result.success("HTML ফাইল সেভ ও ব্রাউজারে ওপেন হয়েছে: ${file.name}")
+        } catch (_: Exception) {
+            shareFile(file, "text/html")
+            Result.success("HTML ফাইল সেভ হয়েছে (${file.name}) — খোলার অ্যাপ বেছে নিন।")
+        }
+    }
+
+    fun copyAndOpenTermux(commandOrScript: String): Result<String> {
+        if (commandOrScript.isNotBlank()) {
+            copyToClipboard("JARA Termux Command", commandOrScript)
+        }
+        val launchIntent = context.packageManager.getLaunchIntentForPackage("com.termux")
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (launchIntent != null) {
+            launchSafe(launchIntent, "কোড ক্লিপবোর্ডে কপি করে Termux খোলা হয়েছে — পেস্ট করে এন্টার দিন!")
+        } else {
+            Result.success("Termux ইনস্টল নেই — কোড ক্লিপবোর্ডে কপি হয়েছে (F-Droid থেকে Termux ইনস্টল করুন)।")
+        }
+    }
 
     fun setAlarm(hour: Int, minute: Int, label: String): Result<String> = launchSafe(
         Intent(AlarmClock.ACTION_SET_ALARM).apply {

@@ -230,6 +230,14 @@ class JaraMainViewModel(
             }
         }
         viewModelScope.launch {
+            prefsSnapshot.collect { snap ->
+                voice.setFemaleAssistantVoice(snap.femaleAssistantVoice)
+            }
+        }
+        viewModelScope.launch {
+            JaraNotificationListenerService.ensureReboundIfEnabled(appContext)
+        }
+        viewModelScope.launch {
             voice.voiceError.collect { err ->
                 if (!err.isNullOrBlank()) {
                     showMessage(err)
@@ -401,6 +409,20 @@ class JaraMainViewModel(
         }
     }
 
+    fun setCharacterEmotion(characterId: CharacterId, emotion: VoiceEmotion) {
+        val cfg = characterConfigs.value[characterId] ?: CharacterConfig(characterId)
+        viewModelScope.launch {
+            repo.saveCharacterConfig(
+                characterId = characterId,
+                personalityPreset = cfg.personalityPreset,
+                customSystemPrompt = cfg.customSystemPrompt,
+                selectedGoogleVoice = cfg.selectedGoogleVoice,
+                emotion = emotion
+            )
+            showMessage("${characterId.bengaliName}-এর ইমোশন এখন: ${emotion.labelBn}")
+        }
+    }
+
     // =========================================================================
     // 2. CHAT, VOICE COMMANDS, STREAMING & AUTONOMOUS TASKS
     // =========================================================================
@@ -480,6 +502,11 @@ class JaraMainViewModel(
                 } else cleanReply
 
                 val fileName = detectSuggestedFileName(text, finalReply)
+                val htmlMatch = Regex("```html\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE).find(finalReply)
+                if (htmlMatch != null && (text.contains("html", true) || text.contains("ওয়েব", true))) {
+                    val htmlName = fileName?.takeIf { it.endsWith(".html") } ?: "jara_page.html"
+                    device.saveHtmlAndPreview(htmlName, htmlMatch.groupValues[1].trim())
+                }
                 repo.addChatMessage(
                     characterId = activeChar,
                     isUser = false,
@@ -525,6 +552,24 @@ class JaraMainViewModel(
     }
 
     private fun tryHandleSmartCommand(text: String, charId: CharacterId): String? {
+        // Support multi-step voice/chat command chains ("ইউটিউব ওপেন করে গান বাজাও তারপর হোমে যাও তারপর ফেসবুক রিলস")
+        val chainParts = text.split(Regex("\\s*(?:তারপর|এরপর|তার\\s*পর|then|and then)\\s*", RegexOption.IGNORE_CASE))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (chainParts.size > 1) {
+            val stepResults = mutableListOf<String>()
+            for (part in chainParts) {
+                val r = tryHandleSingleSmartCommand(part, charId)
+                if (r != null) stepResults.add(r)
+            }
+            if (stepResults.isNotEmpty()) {
+                return stepResults.joinToString(" → ")
+            }
+        }
+        return tryHandleSingleSmartCommand(text, charId)
+    }
+
+    private fun tryHandleSingleSmartCommand(text: String, charId: CharacterId): String? {
         val lower = text.lowercase()
         val hasOpenVerb = listOf(
             "খোলো", "খুলো", "খুল", "খুলে দাও", "খুলে দে", "ওপেন", "চালাও", "চালু করো",
@@ -535,6 +580,45 @@ class JaraMainViewModel(
             lower.contains("ফোন আনলক") || lower.contains("লক খোল") || lower.contains("আনলক কর") || lower.contains("unlock phone") -> {
                 _pendingUnlockRequest.value = true
                 "অবশ্যই! নিরাপত্তার জন্য Android-এর অফিসিয়াল আনলক ভেরিফিকেশন চালু করছি।"
+            }
+            lower.contains("স্ক্রিনশট") || lower.contains("screen shot") || lower.contains("screenshot") -> {
+                val ok = JaraAccessibilityService.instance?.takeScreenshotNow() == true
+                if (ok) "স্ক্রিনশট নেওয়া হয়েছে!" else "স্ক্রিনশট নিতে Settings থেকে Accessibility চালু করুন।"
+            }
+            lower.contains("স্ক্রল নিচ") || lower.contains("scroll down") || lower.contains("নিচে যাও") -> {
+                val ok = JaraAccessibilityService.instance?.scrollScreen("DOWN") == true
+                if (ok) "নিচে স্ক্রল করা হয়েছে।" else "স্ক্রল করতে Accessibility চালু করুন।"
+            }
+            lower.contains("স্ক্রল উপর") || lower.contains("scroll up") || lower.contains("উপরে যাও") -> {
+                val ok = JaraAccessibilityService.instance?.scrollScreen("UP") == true
+                if (ok) "উপরে স্ক্রল করা হয়েছে।" else "স্ক্রল করতে Accessibility চালু করুন।"
+            }
+            lower.contains("চাপ দিয়ে ধর") || lower.contains("চাপে ধর") || lower.contains("long press") -> {
+                val target = text.replace(Regex("চাপ দিয়ে ধরো?|চাপে ধরো?|long press|কে|এ|ওই|বাটন|অ্যাপ", RegexOption.IGNORE_CASE), "").trim()
+                val ok = JaraAccessibilityService.instance?.longPressByText(target) == true
+                if (ok) "“$target” চেপে ধরা হয়েছে।" else "লং-প্রেস করতে Accessibility চালু করুন বা স্পষ্ট নাম বলুন।"
+            }
+            (lower.contains("ডিলিট") || lower.contains("আনইনস্টল") || lower.contains("uninstall") || lower.contains("delete app")) -> {
+                val target = lower.replace(Regex("অ্যাপ|app|ডিলিট|আনইনস্টল|করো|করে দাও|দাও|delete|uninstall|সব"), "").trim()
+                if (lower.contains("সব অ্যাপ") || target.isBlank()) {
+                    "নিরাপত্তার কারণে Android সব অ্যাপ একসাথে চুপচাপ ডিলিট করতে দেয় না। নির্দিষ্ট কোনো অ্যাপের নাম বলুন, আমি আনইনস্টল ডায়ালগ খুলে দেবো!"
+                } else {
+                    device.requestUninstallApp(target).getOrElse { it.localizedMessage ?: "অ্যাপটি পাওয়া যায়নি।" }
+                }
+            }
+            (lower.contains("গান") || lower.contains("song") || lower.contains("music") || lower.contains("বাজাও")) -> {
+                val songQuery = lower
+                    .replace(Regex("ইউটিউবে?|youtube|ওপেন|করে|একটা|গান|বাজাও|চালাও|play|song|music|open|listen|প্লিজ"), " ")
+                    .trim()
+                    .ifBlank { "bangla hit song" }
+                device.playSongOnYouTube(songQuery).getOrElse { "YouTube-এ গান চালু করা যায়নি।" }
+            }
+            (lower.contains("রিলস") || lower.contains("reels")) -> {
+                device.openFacebookReels().getOrElse { "Facebook Reels খোলা যায়নি।" }
+            }
+            lower.contains("termux") || lower.contains("টার্মাক্স") || lower.contains("টারমাক্স") -> {
+                val cmd = text.replace(Regex("termux|টার্মাক্স|টারমাক্স|খোলো|ওপেন|চালাও|open", RegexOption.IGNORE_CASE), "").trim()
+                device.copyAndOpenTermux(cmd).getOrElse { "Termux খোলা যায়নি।" }
             }
             lower.contains("টর্চ") || lower.contains("ফ্ল্যাশলাইট") || lower.contains("flashlight") || lower.contains("torch") -> {
                 val turnOn = when {
@@ -562,7 +646,7 @@ class JaraMainViewModel(
                 val ok = JaraAccessibilityService.instance?.pressBack() == true
                 if (ok) "পিছনে যাওয়া হয়েছে।" else "ব্যাক করার জন্য Accessibility চালু করুন।"
             }
-            lower.contains("হোমে যাও") || lower.contains("হোম স্ক্রিন") || lower.contains("go home") -> {
+            lower.contains("হোমে যাও") || lower.contains("হোম যাও") || lower.contains("হোম স্ক্রিন") || lower.contains("go home") || lower.contains("home jaw") -> {
                 val ok = JaraAccessibilityService.instance?.pressHome() == true
                 if (ok) "হোম স্ক্রিনে যাওয়া হয়েছে।" else "হোমে যেতে Accessibility চালু করুন।"
             }
@@ -570,18 +654,24 @@ class JaraMainViewModel(
                 val ok = JaraAccessibilityService.instance?.openRecents() == true
                 if (ok) "রিসেন্ট অ্যাপস খোলা হয়েছে।" else "রিসেন্ট খুলতে Accessibility চালু করুন।"
             }
-            lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন পড়") || lower.contains("read screen") -> {
-                val screenText = JaraAccessibilityService.instance?.readScreenText()
+            lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন পড়") || lower.contains("স্ক্রিন দেখ") || lower.contains("read screen") -> {
+                val screenText = JaraAccessibilityService.instance?.readScreenText(maxChars = 1200)
                 when {
                     JaraAccessibilityService.instance == null -> "স্ক্রিন পড়ার জন্য Settings থেকে Accessibility চালু করুন।"
                     screenText.isNullOrBlank() -> "বর্তমান স্ক্রিনে কোনো পড়াযোগ্য টেক্সট নেই।"
-                    else -> "স্ক্রিনে লেখা আছে: ${screenText.take(260)}"
+                    else -> "স্ক্রিনে দেখা যাচ্ছে: ${screenText.take(420)}"
                 }
             }
-            lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন পড়") || lower.contains("read notifications") || lower.contains("মেসেজ পড়") -> {
-                val items = recentNotifications.value
-                if (items.isEmpty()) "এই মুহূর্তে কোনো নতুন নোটিফিকেশন নেই।"
-                else items.take(4).joinToString("\n") { "• ${it.title}: ${it.text}" }
+            lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন পড়") || lower.contains("নোটিফিকেশন দেখ") || lower.contains("read notifications") || lower.contains("মেসেজ পড়") -> {
+                JaraNotificationListenerService.ensureReboundIfEnabled(appContext)
+                val items = JaraNotificationListenerService.instance?.refreshActiveNotifications()
+                    ?: recentNotifications.value
+                when {
+                    !JaraNotificationListenerService.isPermissionGranted(appContext) ->
+                        "নোটিফিকেশন পড়ার জন্য Settings থেকে Notification Listener চালু করুন।"
+                    items.isEmpty() -> "এই মুহূর্তে কোনো নতুন নোটিফিকেশন নেই।"
+                    else -> items.take(5).joinToString("\n") { "• ${it.title}: ${it.text}" }
+                }
             }
             lower.contains("গুড মর্নিং") -> {
                 val m = macros.value.firstOrNull { it.triggerPhrase.contains("গুড মর্নিং") }
@@ -649,10 +739,14 @@ class JaraMainViewModel(
                 "Accessibility দিয়ে Back/Home/Recents/স্ক্রিন পড়া করতে পারো, নোটিফিকেশন পড়তে পারো এবং অন্য ক্যারেক্টারকে ডাকতে পারো। " +
                 "কখনোই বলবে না যে 'আমি সরাসরি কোনো অ্যাপ ওপেন করতে পারি না'। " +
                 "প্রয়োজনে উত্তরের শেষে নিচের ট্যাগগুলোর একটি যোগ করো (ইউজারকে ট্যাগটি বলবে না): " +
-                "[[OPEN_APP:facebook]], [[FLASHLIGHT:ON]], [[FLASHLIGHT:OFF]], [[CAMERA]], [[WIFI]], [[BLUETOOTH]], " +
-                "[[BACK]], [[HOME]], [[RECENTS]], [[READ_SCREEN]], [[READ_NOTIFS]], [[UNLOCK_PHONE]], [[TIMER:300]], " +
+                "[[OPEN_APP:facebook]], [[PLAY_SONG:bangla song]], [[OPEN_FB_REELS]], [[FLASHLIGHT:ON]], [[FLASHLIGHT:OFF]], " +
+                "[[CAMERA]], [[WIFI]], [[BLUETOOTH]], [[BACK]], [[HOME]], [[RECENTS]], [[SCREENSHOT]], " +
+                "[[SCROLL:DOWN]], [[SCROLL:UP]], [[CLICK_TEXT:label]], [[LONG_PRESS:label]], [[UNINSTALL_APP:name]], " +
+                "[[OPEN_TERMUX:command]], [[READ_SCREEN]], [[READ_NOTIFS]], [[UNLOCK_PHONE]], [[TIMER:300]], " +
                 "[[SUMMON:MAYA]], [[SUMMON:FRIDAY]], [[SUMMON:JARVIS]], [[SUMMON:ULTRON]], [[SUMMON:VENOM]]। " +
-                "শুধু সিকিউরিটি সীমাবদ্ধতার ক্ষেত্রে (যেমন ফোনের গোপন PIN/Password সেভ করে লক খোলা) বিনয়ের সাথে সত্য বলবে যে অফিসিয়াল Fingerprint/PIN প্রম্পট চালু করা যাবে।"
+                "HTML কোড চাইলে সম্পূর্ণ ```html ... ``` কোড ব্লক দেবে (অ্যাপ সাথে সাথে প্রিভিউ খুলে দেবে)। " +
+                "Termux স্ক্রিপ্ট চাইলে ক্লিন shell কোড দেবে। " +
+                "শুধু Android OS নিরাপত্তার সীমাবদ্ধতার ক্ষেত্রে (যেমন গোপন PIN/Password সেভ করে লক বাইপাস বা সব অ্যাপ চুপচাপ মুছে ফেলা) সত্য বলবে।"
         )
         append(memContext)
     }
@@ -669,6 +763,8 @@ class JaraMainViewModel(
             val arg = match.groupValues[2].trim()
             val result = when (action) {
                 "OPEN_APP" -> device.appCache.launchApp(arg).getOrNull()
+                "PLAY_SONG" -> device.playSongOnYouTube(arg).getOrNull()
+                "OPEN_FB_REELS" -> device.openFacebookReels().getOrNull()
                 "FLASHLIGHT" -> device.toggleFlashlight(arg.equals("ON", true)).getOrNull()
                 "CAMERA" -> device.openCamera().getOrNull()
                 "WIFI" -> device.openWifiPanel().getOrNull()
@@ -676,8 +772,18 @@ class JaraMainViewModel(
                 "BACK" -> if (JaraAccessibilityService.instance?.pressBack() == true) "Back চাপানো হয়েছে" else "Accessibility চালু নেই"
                 "HOME" -> if (JaraAccessibilityService.instance?.pressHome() == true) "Home-এ যাওয়া হয়েছে" else "Accessibility চালু নেই"
                 "RECENTS" -> if (JaraAccessibilityService.instance?.openRecents() == true) "Recents খোলা হয়েছে" else "Accessibility চালু নেই"
-                "READ_SCREEN" -> JaraAccessibilityService.instance?.readScreenText()?.take(180)
-                "READ_NOTIFS" -> recentNotifications.value.take(3).joinToString(" | ") { "${it.title}: ${it.text}" }
+                "SCREENSHOT" -> if (JaraAccessibilityService.instance?.takeScreenshotNow() == true) "স্ক্রিনশট নেওয়া হয়েছে" else "Accessibility চালু নেই"
+                "SCROLL" -> if (JaraAccessibilityService.instance?.scrollScreen(arg) == true) "স্ক্রল ($arg) সম্পন্ন" else "Accessibility চালু নেই"
+                "CLICK_TEXT" -> if (JaraAccessibilityService.instance?.tapByText(arg) == true) "ট্যাপ সম্পন্ন: $arg" else null
+                "LONG_PRESS" -> if (JaraAccessibilityService.instance?.longPressByText(arg) == true) "লং-প্রেস সম্পন্ন: $arg" else null
+                "UNINSTALL_APP" -> device.requestUninstallApp(arg).getOrNull()
+                "OPEN_TERMUX" -> device.copyAndOpenTermux(arg).getOrNull()
+                "READ_SCREEN" -> JaraAccessibilityService.instance?.readScreenText(maxChars = 800)?.take(320)
+                "READ_NOTIFS" -> {
+                    JaraNotificationListenerService.ensureReboundIfEnabled(appContext)
+                    val list = JaraNotificationListenerService.instance?.refreshActiveNotifications() ?: recentNotifications.value
+                    list.take(4).joinToString(" | ") { "${it.title}: ${it.text}" }
+                }
                 "UNLOCK_PHONE" -> {
                     _pendingUnlockRequest.value = true
                     "অফিসিয়াল আনলক প্রম্পট চালু করা হয়েছে"
@@ -1179,6 +1285,38 @@ class JaraMainViewModel(
         viewModelScope.launch { prefs.setUseGoogleAiTts(enabled) }
     }
 
+    fun setFemaleAssistantVoice(enabled: Boolean) {
+        voice.setFemaleAssistantVoice(enabled)
+        viewModelScope.launch {
+            prefs.setFemaleAssistantVoice(enabled)
+            showMessage(if (enabled) "Female Assistant Voice চালু (1.08x মিষ্টি পিচ)" else "সাধারণ System TTS ভয়েস চালু")
+        }
+    }
+
+    fun openTtsSettings() {
+        device.openTtsSettings().onFailure { showMessage(it.localizedMessage ?: "TTS সেটিংস খোলা যায়নি") }
+    }
+
+    fun openInstallTtsData() {
+        device.openInstallTtsData().onFailure { showMessage(it.localizedMessage ?: "ভয়েস প্যাক স্ক্রিন খোলা যায়নি") }
+    }
+
+    fun openBatteryOptimizationSettings() {
+        device.openBatteryOptimizationSettings().onFailure { showMessage(it.localizedMessage ?: "ব্যাটারি সেটিংস খোলা যায়নি") }
+    }
+
+    fun refreshNotificationsNow() {
+        JaraNotificationListenerService.ensureReboundIfEnabled(appContext)
+        val count = JaraNotificationListenerService.instance?.refreshActiveNotifications()?.size
+            ?: recentNotifications.value.size
+        showMessage(
+            if (JaraNotificationListenerService.isPermissionGranted(appContext))
+                "$count টি সক্রিয় নোটিফিকেশন লোড হয়েছে।"
+            else
+                "আগে Settings থেকে Notification Listener চালু করুন।"
+        )
+    }
+
     fun setGoogleTtsModel(model: GoogleTtsModel) {
         viewModelScope.launch {
             prefs.setGoogleTtsModel(model)
@@ -1548,9 +1686,12 @@ class JaraMainViewModel(
             "HOME" -> svc.pressHome()
             "RECENTS" -> svc.openRecents()
             "NOTIFS" -> svc.openNotifications()
+            "SCREENSHOT" -> svc.takeScreenshotNow()
+            "SCROLL_DOWN" -> svc.scrollScreen("DOWN")
+            "SCROLL_UP" -> svc.scrollScreen("UP")
             "READ" -> {
-                val txt = svc.readScreenText()
-                showMessage(if (txt.isNotBlank()) "পড়া হয়েছে: ${txt.take(100)}" else "স্ক্রিনে কোনো টেক্সট পাওয়া যায়নি।")
+                val txt = svc.readScreenText(maxChars = 1500)
+                showMessage(if (txt.isNotBlank()) "পড়া হয়েছে: ${txt.take(180)}" else "স্ক্রিনে কোনো টেক্সট পাওয়া যায়নি।")
                 true
             }
             else -> false
@@ -1594,8 +1735,8 @@ class JaraMainViewModel(
         PermissionStatusItem(
             id = "notif_listener",
             titleBn = "Notification Listener",
-            descriptionBn = "ইনকামিং মেসেজ পড়া ও ভয়েস কুইক রিপ্লাই",
-            isGranted = notificationConnected.value,
+            descriptionBn = "ইনকামিং ও আগের সব মেসেজ পড়া ও ভয়েস কুইক রিপ্লাই",
+            isGranted = notificationConnected.value || JaraNotificationListenerService.isPermissionGranted(appContext),
             actionLabelBn = "সেটিংস"
         ),
         PermissionStatusItem(

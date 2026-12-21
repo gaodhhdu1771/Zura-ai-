@@ -123,6 +123,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        com.example.services.JaraNotificationListenerService.ensureReboundIfEnabled(applicationContext)
+    }
+
     private fun applyLockScreenFlags(enabled: Boolean) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -403,6 +408,7 @@ private fun JaraRootApp(
                             val activeCfg = characterConfigs[prefs.activeCharacter]
                             ChatScreen(
                                 activeCharacter = prefs.activeCharacter,
+                                activeEmotion = activeCfg?.preferredEmotion ?: prefs.activeCharacter.defaultEmotion,
                                 selectedGoogleVoice = activeCfg?.selectedGoogleVoice ?: prefs.activeCharacter.defaultGoogleVoice,
                                 activeVoiceSource = activeVoiceSource,
                                 messages = messages,
@@ -413,6 +419,7 @@ private fun JaraRootApp(
                                 chatError = chatError,
                                 autonomousTask = autonomousTask,
                                 onSelectCharacter = { target -> viewModel.switchCharacter(target, autoListenAfterGreeting = micGranted) },
+                                onSelectEmotion = { emotion -> viewModel.setCharacterEmotion(prefs.activeCharacter, emotion) },
                                 onSelectGoogleVoice = { voiceId -> viewModel.assignGoogleVoiceToCharacter(prefs.activeCharacter, voiceId) },
                                 onTestGoogleVoice = { voiceId ->
                                     viewModel.testGoogleVoice(voiceId, activeCfg?.preferredEmotion ?: prefs.activeCharacter.defaultEmotion)
@@ -497,6 +504,9 @@ private fun JaraRootApp(
                                 onTestProvider = viewModel::testProviderConnection,
                                 onToggleElevenLabs = viewModel::setElevenLabsEnabled,
                                 onToggleGoogleAiTts = viewModel::setUseGoogleAiTts,
+                                onToggleFemaleAssistantVoice = viewModel::setFemaleAssistantVoice,
+                                onOpenTtsSettings = viewModel::openTtsSettings,
+                                onInstallTtsData = viewModel::openInstallTtsData,
                                 onSelectGoogleTtsModel = viewModel::setGoogleTtsModel,
                                 onToggleFastVoiceMode = viewModel::setFastVoiceMode,
                                 onSelectElevenModel = viewModel::setElevenLabsModel,
@@ -519,10 +529,12 @@ private fun JaraRootApp(
                                 onToggleFloatingBubble = viewModel::toggleFloatingBubble,
                                 onRunAccessibilityAction = viewModel::runAccessibilityGlobal,
                                 onReplyNotification = viewModel::replyToNotification,
+                                onRefreshNotifications = viewModel::refreshNotificationsNow,
                                 onRefreshAppCache = {
                                     viewModel.refreshInstalledApps()
                                     viewModel.showMessage("ইন-মেমোরি অ্যাপ ক্যাশ রিফ্রেশ হয়েছে।")
                                 },
+                                onOpenBatterySettings = viewModel::openBatteryOptimizationSettings,
                                 onPermissionAction = { id ->
                                     when (id) {
                                         "mic" -> micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)

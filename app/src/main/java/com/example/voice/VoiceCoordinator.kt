@@ -94,7 +94,14 @@ class VoiceCoordinator(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
+    @Volatile
+    private var femaleAssistantVoiceEnabled: Boolean = true
+
     private var speakPulseJob: Job? = null
+
+    fun setFemaleAssistantVoice(enabled: Boolean) {
+        femaleAssistantVoiceEnabled = enabled
+    }
 
     init {
         mainHandler.post { initTts() }
@@ -422,8 +429,19 @@ class VoiceCoordinator(
         }
 
         try {
-            val combinedPitch = (preset.pitch * emotion.ttsPitch).coerceIn(0.6f, 1.5f)
-            val combinedRate = (preset.rate * emotion.ttsSpeechRate).coerceIn(0.7f, 1.4f)
+            if (femaleAssistantVoiceEnabled) {
+                selectBestFemaleSystemVoice(engine)
+            } else {
+                val bnLocale = Locale.forLanguageTag("bn-IN")
+                val res = engine.setLanguage(bnLocale)
+                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    engine.setLanguage(Locale.forLanguageTag("bn-BD"))
+                }
+            }
+
+            val baseFemaleBoost = if (femaleAssistantVoiceEnabled) 1.08f else 1.0f
+            val combinedPitch = (preset.pitch * emotion.ttsPitch * baseFemaleBoost).coerceIn(0.65f, 1.45f)
+            val combinedRate = (preset.rate * emotion.ttsSpeechRate).coerceIn(0.75f, 1.35f)
             engine.setPitch(combinedPitch)
             engine.setSpeechRate(combinedRate)
 
@@ -435,6 +453,10 @@ class VoiceCoordinator(
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             }
             _isSpeaking.value = true
+            if (_activeVoiceSource.value.isBlank() || _activeVoiceSource.value.startsWith("ডিভাইস")) {
+                val voiceTag = if (femaleAssistantVoiceEnabled) "Female 1.08x" else "Standard"
+                _activeVoiceSource.value = "System TTS ($voiceTag)"
+            }
             val res = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
             if (res != TextToSpeech.SUCCESS) {
                 pendingUtteranceCallbacks.remove(utteranceId)
@@ -445,6 +467,39 @@ class VoiceCoordinator(
             Log.e(TAG, "Android TTS speak threw exception", e)
             _isSpeaking.value = false
             mainHandler.postDelayed({ onComplete?.invoke() }, 250L)
+        }
+    }
+
+    private fun selectBestFemaleSystemVoice(engine: TextToSpeech) {
+        try {
+            val allVoices = engine.voices.orEmpty()
+            val preferredTags = listOf("bn-in", "bn-bd", "hi-in", "en-us")
+            val femaleHints = listOf(
+                "female", "woman", "sfg", "iob", "iog", "iod", "bn-in-x-bnf", "bn-in-x-bna",
+                "bn-bd-x-ban", "hi-in-x-hia", "hi-in-x-hid", "hi-in-x-hie", "en-us-x-sfg",
+                "en-us-x-tpf", "en-us-x-iob", "en-us-x-iog", "en-us-x-iol"
+            )
+            for (tag in preferredTags) {
+                val localeVoices = allVoices.filter { v ->
+                    val vTag = v.locale.toLanguageTag().lowercase()
+                    vTag == tag || vTag.startsWith(tag.substringBefore('-'))
+                }
+                if (localeVoices.isEmpty()) continue
+                val bestFemale = localeVoices.firstOrNull { v ->
+                    val n = v.name.lowercase()
+                    val feat = v.features.orEmpty().joinToString(" ").lowercase()
+                    femaleHints.any { n.contains(it) || feat.contains(it) } ||
+                        (!n.contains("male") && !n.contains("man"))
+                } ?: localeVoices.first()
+                engine.voice = bestFemale
+                return
+            }
+            val fallback = engine.setLanguage(Locale.forLanguageTag("bn-IN"))
+            if (fallback == TextToSpeech.LANG_MISSING_DATA || fallback == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.forLanguageTag("hi-IN"))
+            }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Female voice auto-select skipped", e)
         }
     }
 

@@ -49,6 +49,13 @@
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.DELETE" />
+            <data android:scheme="package" />
+        </intent>
+        <package android:name="com.termux" />
+        <package android:name="com.google.android.youtube" />
+        <package android:name="com.facebook.katana" />
     </queries>
 
     <application

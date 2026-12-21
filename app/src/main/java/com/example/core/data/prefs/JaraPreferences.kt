@@ -23,10 +23,11 @@ data class JaraPrefsSnapshot(
     val activeCharacter: CharacterId = CharacterId.MAYA,
     val activeProvider: AiProviderType = AiProviderType.GEMINI_FIREBASE,
     val elevenLabsEnabled: Boolean = false,
-    val useGoogleAiTts: Boolean = true,
+    val useGoogleAiTts: Boolean = false,
+    val femaleAssistantVoice: Boolean = true,
     val googleTtsModel: GoogleTtsModel = GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
     val fastVoiceMode: Boolean = true,
-    val elevenLabsModel: ElevenLabsModel = ElevenLabsModel.ELEVEN_V3,
+    val elevenLabsModel: ElevenLabsModel = ElevenLabsModel.FLASH_V2_5,
     val activeTheme: AppThemeId = AppThemeId.CRYSTAL_GLASS,
     val darkModeOverride: String = "AUTO", // "AUTO", "DARK", "LIGHT"
     val autoTimeMoodTheme: Boolean = false,
@@ -43,6 +44,7 @@ class JaraPreferences(private val context: Context) {
         val ACTIVE_PROVIDER = stringPreferencesKey("active_provider")
         val ELEVEN_ENABLED = booleanPreferencesKey("eleven_enabled")
         val USE_GOOGLE_AI_TTS = booleanPreferencesKey("use_google_ai_tts")
+        val FEMALE_ASSISTANT_VOICE = booleanPreferencesKey("female_assistant_voice")
         val GOOGLE_TTS_MODEL = stringPreferencesKey("google_tts_model")
         val FAST_VOICE_MODE = booleanPreferencesKey("fast_voice_mode")
         val ELEVEN_MODEL = stringPreferencesKey("eleven_model")
@@ -84,14 +86,15 @@ class JaraPreferences(private val context: Context) {
                 it.name == prefs[Keys.ACTIVE_PROVIDER]
             } ?: AiProviderType.GEMINI_FIREBASE,
             elevenLabsEnabled = prefs[Keys.ELEVEN_ENABLED] ?: false,
-            useGoogleAiTts = prefs[Keys.USE_GOOGLE_AI_TTS] ?: true,
+            useGoogleAiTts = prefs[Keys.USE_GOOGLE_AI_TTS] ?: false,
+            femaleAssistantVoice = prefs[Keys.FEMALE_ASSISTANT_VOICE] ?: true,
             googleTtsModel = GoogleTtsModel.entries.firstOrNull {
                 it.modelId == prefs[Keys.GOOGLE_TTS_MODEL]
             } ?: GoogleTtsModel.GEMINI_3_8_FLASH_TTS,
             fastVoiceMode = prefs[Keys.FAST_VOICE_MODE] ?: true,
             elevenLabsModel = ElevenLabsModel.entries.firstOrNull {
                 it.modelId == prefs[Keys.ELEVEN_MODEL]
-            } ?: ElevenLabsModel.ELEVEN_V3,
+            } ?: ElevenLabsModel.FLASH_V2_5,
             activeTheme = AppThemeId.entries.firstOrNull {
                 it.name == prefs[Keys.ACTIVE_THEME]
             } ?: AppThemeId.CRYSTAL_GLASS,
@@ -119,6 +122,10 @@ class JaraPreferences(private val context: Context) {
 
     suspend fun setUseGoogleAiTts(enabled: Boolean) {
         context.jaraDataStore.edit { it[Keys.USE_GOOGLE_AI_TTS] = enabled }
+    }
+
+    suspend fun setFemaleAssistantVoice(enabled: Boolean) {
+        context.jaraDataStore.edit { it[Keys.FEMALE_ASSISTANT_VOICE] = enabled }
     }
 
     suspend fun setGoogleTtsModel(model: GoogleTtsModel) {

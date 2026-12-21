@@ -5,9 +5,9 @@ enum class ElevenLabsModel(
     val label: String,
     val supportsLanguageCode: Boolean
 ) {
-    ELEVEN_V3("eleven_v3", "Eleven v3 (বাংলা ডিফল্ট)", true),
+    ELEVEN_V3("eleven_v3", "Eleven v3 (হাই-এক্সপ্রেশন)", true),
     MULTILINGUAL_V2("eleven_multilingual_v2", "Multilingual v2 (সবচেয়ে স্টেবল)", false),
-    FLASH_V2_5("eleven_flash_v2_5", "Flash v2.5 (সুপার ফাস্ট)", true),
+    FLASH_V2_5("eleven_flash_v2_5", "Flash v2.5 (বাংলা ডিফল্ট)", true),
     TURBO_V2_5("eleven_turbo_v2_5", "Turbo v2.5 (ফাস্ট)", true)
 }
 

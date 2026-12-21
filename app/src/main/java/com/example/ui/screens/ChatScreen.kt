@@ -42,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -68,6 +69,7 @@ import com.example.core.data.local.ChatMessageEntity
 import com.example.core.model.AutonomousTaskState
 import com.example.core.model.CharacterId
 import com.example.core.model.GoogleVoiceCatalog
+import com.example.core.model.VoiceEmotion
 import com.example.ui.components.AutonomousProgressCard
 import com.example.ui.theme.LocalJaraTokens
 
@@ -75,6 +77,7 @@ import com.example.ui.theme.LocalJaraTokens
 @Composable
 fun ChatScreen(
     activeCharacter: CharacterId,
+    activeEmotion: VoiceEmotion,
     selectedGoogleVoice: String,
     activeVoiceSource: String,
     messages: List<ChatMessageEntity>,
@@ -85,6 +88,7 @@ fun ChatScreen(
     chatError: String?,
     autonomousTask: AutonomousTaskState?,
     onSelectCharacter: (CharacterId) -> Unit,
+    onSelectEmotion: (VoiceEmotion) -> Unit,
     onSelectGoogleVoice: (String) -> Unit,
     onTestGoogleVoice: (String) -> Unit,
     onSendMessage: (String, Uri?) -> Unit,
@@ -178,11 +182,26 @@ fun ChatScreen(
 
         if (activeVoiceSource.isNotBlank()) {
             Text(
-                text = "ভয়েস ইঞ্জিন: $activeVoiceSource",
+                text = "ভয়েস ইঞ্জিন: $activeVoiceSource • ইমোশন: ${activeEmotion.labelBn}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
             )
+        }
+
+        // Quick 1-tap Emotion Selector Bar
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(VoiceEmotion.entries, key = { it.name }) { emotion ->
+                FilterChip(
+                    selected = emotion == activeEmotion,
+                    onClick = { onSelectEmotion(emotion) },
+                    label = { Text(emotion.labelBn, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("chat_emotion_${emotion.name.lowercase()}")
+                )
+            }
         }
 
         if (autonomousTask != null) {

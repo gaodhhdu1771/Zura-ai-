@@ -96,6 +96,9 @@ fun SettingsScreen(
     onTestProvider: (AiProviderType) -> Unit,
     onToggleElevenLabs: (Boolean) -> Unit,
     onToggleGoogleAiTts: (Boolean) -> Unit,
+    onToggleFemaleAssistantVoice: (Boolean) -> Unit,
+    onOpenTtsSettings: () -> Unit,
+    onInstallTtsData: () -> Unit,
     onSelectGoogleTtsModel: (GoogleTtsModel) -> Unit,
     onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
@@ -118,7 +121,9 @@ fun SettingsScreen(
     onToggleFloatingBubble: (Boolean) -> Unit,
     onRunAccessibilityAction: (String) -> Unit,
     onReplyNotification: (String, String) -> Unit,
+    onRefreshNotifications: () -> Unit,
     onRefreshAppCache: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onPermissionAction: (String) -> Unit
 ) {
     var selectedSection by remember { mutableIntStateOf(0) }
@@ -161,6 +166,9 @@ fun SettingsScreen(
                         onTestProvider = onTestProvider,
                         onToggleElevenLabs = onToggleElevenLabs,
                         onToggleGoogleAiTts = onToggleGoogleAiTts,
+                        onToggleFemaleAssistantVoice = onToggleFemaleAssistantVoice,
+                        onOpenTtsSettings = onOpenTtsSettings,
+                        onInstallTtsData = onInstallTtsData,
                         onSelectGoogleTtsModel = onSelectGoogleTtsModel,
                         onToggleFastVoiceMode = onToggleFastVoiceMode,
                         onSelectElevenModel = onSelectElevenModel,
@@ -196,7 +204,9 @@ fun SettingsScreen(
                         onToggleFloatingBubble = onToggleFloatingBubble,
                         onRunAccessibilityAction = onRunAccessibilityAction,
                         onReplyNotification = onReplyNotification,
+                        onRefreshNotifications = onRefreshNotifications,
                         onRefreshAppCache = onRefreshAppCache,
+                        onOpenBatterySettings = onOpenBatterySettings,
                         onOpenAccessibilitySettings = { onPermissionAction("accessibility") },
                         onOpenNotificationSettings = { onPermissionAction("notif_listener") }
                     )
@@ -232,6 +242,9 @@ private fun AiAndVoiceSettingsSection(
     onTestProvider: (AiProviderType) -> Unit,
     onToggleElevenLabs: (Boolean) -> Unit,
     onToggleGoogleAiTts: (Boolean) -> Unit,
+    onToggleFemaleAssistantVoice: (Boolean) -> Unit,
+    onOpenTtsSettings: () -> Unit,
+    onInstallTtsData: () -> Unit,
     onSelectGoogleTtsModel: (GoogleTtsModel) -> Unit,
     onToggleFastVoiceMode: (Boolean) -> Unit,
     onSelectElevenModel: (ElevenLabsModel) -> Unit,
@@ -383,6 +396,39 @@ private fun AiAndVoiceSettingsSection(
             }
         }
 
+        // Android System TTS (Free Default) + Female Assistant Voice
+        GlassCard {
+            SectionHeader(
+                title = "Android System TTS (ফ্রি, ডিফল্ট)",
+                subtitle = "Google/Android ইঞ্জিন • বাংলা (bn-IN), হিন্দি (hi-IN) বা ইংরেজি (en-US) Female ভয়েস",
+                icon = Icons.Rounded.RecordVoiceOver
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingToggleRow(
+                title = "Female Assistant Voice (1.08x মিষ্টি পিচ)",
+                subtitle = "চালু থাকলে bn-IN / hi-IN / en-US Female ভয়েস অটো-সিলেক্ট করে ও সামান্য মিষ্টি পিচ দেয়",
+                checked = prefs.femaleAssistantVoice,
+                onCheckedChange = onToggleFemaleAssistantVoice
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                FilledTonalButton(
+                    onClick = onOpenTtsSettings,
+                    modifier = Modifier.weight(1f).testTag("open_system_tts_btn")
+                ) { Text("System TTS") }
+                OutlinedButton(
+                    onClick = onInstallTtsData,
+                    modifier = Modifier.weight(1f).testTag("download_tts_pack_btn")
+                ) { Text("বাংলা প্যাক ডাউনলোড") }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "বাংলা ভয়েস না থাকলে System TTS বাটন দিয়ে বাংলা ভয়েস প্যাক ডাউনলোড করে নিলেই হবে।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         // ElevenLabs Global & Permanent Voice Lock
         GlassCard {
             Row(
@@ -392,7 +438,7 @@ private fun AiAndVoiceSettingsSection(
             ) {
                 SectionHeader(
                     title = "ElevenLabs স্থায়ী Voice Lock",
-                    subtitle = "মডেল: ${prefs.elevenLabsModel.modelId} (ব্যর্থ হলে multilingual_v2 অটো-ফলব্যাক)",
+                    subtitle = "মডেল: ${prefs.elevenLabsModel.modelId} (বাংলার জন্য Flash v2.5 ডিফল্ট)",
                     icon = Icons.Rounded.RecordVoiceOver,
                     modifier = Modifier.weight(1f)
                 )
@@ -760,14 +806,16 @@ private fun SmartToolsSection(
     onToggleFloatingBubble: (Boolean) -> Unit,
     onRunAccessibilityAction: (String) -> Unit,
     onReplyNotification: (String, String) -> Unit,
+    onRefreshNotifications: () -> Unit,
     onRefreshAppCache: () -> Unit,
+    onOpenBatterySettings: () -> Unit,
     onOpenAccessibilitySettings: () -> Unit,
     onOpenNotificationSettings: () -> Unit
 ) {
     var quickReplyText by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         GlassCard {
-            SectionHeader("Accessibility ও Full-Phone Control", "স্ক্রিন পড়া ও নেভিগেশন কন্ট্রোল", Icons.Rounded.AccessibilityNew)
+            SectionHeader("Accessibility ও Full-Phone Control", "স্ক্রিন পড়া, স্ক্রিনশট, স্ক্রল, লং-প্রেস ও ব্যাকগ্রাউন্ড কন্ট্রোল", Icons.Rounded.AccessibilityNew)
             Spacer(modifier = Modifier.height(8.dp))
             StatusPill(if (accessibilityConnected) "Connected" else "Permission Off", accessibilityConnected)
             Spacer(modifier = Modifier.height(8.dp))
@@ -778,11 +826,21 @@ private fun SmartToolsSection(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { onRunAccessibilityAction("SCREENSHOT") }, modifier = Modifier.weight(1f)) { Text("স্ক্রিনশট") }
+                OutlinedButton(onClick = { onRunAccessibilityAction("SCROLL_DOWN") }, modifier = Modifier.weight(1f)) { Text("স্ক্রল ↓") }
+                OutlinedButton(onClick = { onRunAccessibilityAction("SCROLL_UP") }, modifier = Modifier.weight(1f)) { Text("স্ক্রল ↑") }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilledTonalButton(onClick = { onRunAccessibilityAction("READ") }, modifier = Modifier.weight(1f)) { Text("স্ক্রিন পড়ো") }
                 Button(onClick = onOpenAccessibilitySettings, modifier = Modifier.weight(1f)) { Text("সেটিংস") }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            SettingToggleRow("Floating AI Bubble (Overlay)", "অন্য অ্যাপের ওপর ছোট গ্লোয়িং বাবল", overlayRunning, onToggleFloatingBubble)
+            SettingToggleRow("Floating AI Bubble (Overlay)", "অ্যাপ কেটে দিলেও ব্যাকগ্রাউন্ডে ভাসমান থাকবে", overlayRunning, onToggleFloatingBubble)
+            Spacer(modifier = Modifier.height(6.dp))
+            OutlinedButton(onClick = onOpenBatterySettings, modifier = Modifier.fillMaxWidth()) {
+                Text("ব্যাকগ্রাউন্ড চালু রাখতে Battery Unrestricted করুন")
+            }
             Spacer(modifier = Modifier.height(6.dp))
             OutlinedButton(onClick = onRefreshAppCache, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -796,7 +854,10 @@ private fun SmartToolsSection(
             Spacer(modifier = Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 StatusPill(if (notificationConnected) "Active" else "Off", notificationConnected)
-                TextButton(onClick = onOpenNotificationSettings) { Text("সেটিংস খুলুন") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onRefreshNotifications) { Text("রিফ্রেশ") }
+                    TextButton(onClick = onOpenNotificationSettings) { Text("সেটিংস") }
+                }
             }
             if (recentNotifications.isNotEmpty()) {
                 OutlinedTextField(
