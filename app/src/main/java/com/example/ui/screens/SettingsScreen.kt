@@ -85,6 +85,7 @@ fun SettingsScreen(
     notificationConnected: Boolean,
     recentNotifications: List<CapturedNotification>,
     overlayRunning: Boolean,
+    isFirebaseReady: Boolean,
     permissions: List<PermissionStatusItem>,
     diagnostics: List<DiagnosticItem>,
     onSelectProvider: (AiProviderType) -> Unit,
@@ -148,6 +149,7 @@ fun SettingsScreen(
                         voiceLookupStates = voiceLookupStates,
                         elevenPrimaryKey = elevenPrimaryKey,
                         elevenSecondaryKey = elevenSecondaryKey,
+                        isFirebaseReady = isFirebaseReady,
                         onSelectProvider = onSelectProvider,
                         onSaveProviderConfig = onSaveProviderConfig,
                         onTestProvider = onTestProvider,
@@ -215,6 +217,7 @@ private fun AiAndVoiceSettingsSection(
     voiceLookupStates: Map<CharacterId, VoiceLookupState>,
     elevenPrimaryKey: String,
     elevenSecondaryKey: String,
+    isFirebaseReady: Boolean,
     onSelectProvider: (AiProviderType) -> Unit,
     onSaveProviderConfig: (AiProviderType, String, String, String) -> Unit,
     onTestProvider: (AiProviderType) -> Unit,
@@ -260,6 +263,21 @@ private fun AiAndVoiceSettingsSection(
                 icon = Icons.Rounded.Key
             )
             Spacer(modifier = Modifier.height(10.dp))
+            if (!isFirebaseReady) {
+                Surface(
+                    color = JaraDangerRed.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "এই APK-তে app/google-services.json নেই! বিল্ট-ইন Gemini চালাতে GitHub-এ ফাইলটি দিন, অথবা নিচ থেকে “Gemini Key” / “Custom URL” (Groq) বেছে API Key দিন।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JaraDangerRed,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(AiProviderType.entries.size) { i ->
                     val type = AiProviderType.entries[i]
@@ -269,7 +287,7 @@ private fun AiAndVoiceSettingsSection(
                             editingProvider = type
                             onSelectProvider(type)
                         },
-                        label = { Text(type.label.substringBefore(" ")) }
+                        label = { Text(type.shortLabel) }
                     )
                 }
             }
@@ -404,6 +422,12 @@ private fun AiAndVoiceSettingsSection(
                 onClick = { onSaveElevenGlobalKeys(globalPrimary, globalSecondary) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("গ্লোবাল Keys সেভ করুন") }
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Key-এর ক্রেডিট শেষ হলে চ্যাট/কলে অটোমেটিক পরের Key বা Google/ডিভাইস ভয়েসে সুইচ হবে।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
         // Character Voice Lock & Personality Prompt Editor

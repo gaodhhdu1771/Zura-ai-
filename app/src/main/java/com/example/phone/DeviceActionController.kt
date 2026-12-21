@@ -85,6 +85,9 @@ class DeviceActionController(
     fun openDisplaySettings(): Result<String> =
         launchSafe(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "ব্রাইটনেস/ডিসপ্লে সেটিংস খোলা হয়েছে।")
 
+    fun openSecuritySettings(): Result<String> =
+        launchSafe(Intent(Settings.ACTION_SECURITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), "নিরাপত্তা ও Extend Unlock সেটিংস খোলা হয়েছে।")
+
     fun openAppSettings(): Result<String> = launchSafe(
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)

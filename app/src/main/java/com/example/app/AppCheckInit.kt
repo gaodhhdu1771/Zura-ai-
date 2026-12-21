@@ -16,14 +16,34 @@ private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+const val FIREBASE_MISSING_GUIDE_BN =
+    "এই APK-তে Firebase কনফিগ (app/google-services.json) যুক্ত নেই। Settings → AI & Voice থেকে Gemini Key / Groq / OpenAI Key সেভ করুন অথবা GitHub-এ app/google-services.json রেখে নতুন APK বিল্ড করুন।"
+
+/**
+ * Safely checks whether a default FirebaseApp is available (and attempts lazy initialization once).
+ */
+fun isFirebaseInitialized(context: Context): Boolean {
+    return try {
+        if (FirebaseApp.getApps(context).isNotEmpty()) {
+            true
+        } else {
+            FirebaseApp.initializeApp(context) != null && FirebaseApp.getApps(context).isNotEmpty()
+        }
+    } catch (e: Throwable) {
+        Log.w(TAG, "FirebaseApp initialization check failed: ${e.localizedMessage}")
+        false
+    }
+}
+
 /**
  * Configures Firebase App Check before Compose UI, ViewModels, or Firebase operations.
  * Debug mode writes the launch-intent token synchronously via commit() to avoid HTTP 403 races.
  */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
+        if (!isFirebaseInitialized(context)) {
+            Log.w(TAG, "Default FirebaseApp unavailable (likely missing app/google-services.json in APK build).")
+            return
         }
 
         if (BuildConfig.DEBUG) {

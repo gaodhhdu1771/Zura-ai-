@@ -2,6 +2,7 @@ package com.example.voice
 
 import android.content.Context
 import android.util.Log
+import com.example.app.isFirebaseInitialized
 import com.example.core.model.GoogleTtsModel
 import com.example.core.model.GoogleVoiceCatalog
 import com.example.core.model.VoiceEmotion
@@ -53,6 +54,12 @@ class GeminiTtsClient(private val context: Context) {
         val cachedWav = File(cacheDir(), "$cacheKey.wav")
         if (cachedWav.exists() && cachedWav.length() > 512L) {
             return@withContext Result.success(cachedWav to "${preferredModel.label} (Cached)")
+        }
+
+        if (!isFirebaseInitialized(context)) {
+            return@withContext Result.failure(
+                IllegalStateException("Firebase কনফিগ নেই (app/google-services.json মিসিং) — ডিভাইস TTS চলছে।")
+            )
         }
 
         val emotionHint = when (emotion) {

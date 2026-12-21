@@ -25,7 +25,7 @@ class JaraContainer(context: Context) {
     val database = JaraDatabase.getInstance(appContext)
     val repository = JaraRepository(database, vault)
 
-    val aiClient = MultiProviderAiClient(vault)
+    val aiClient = MultiProviderAiClient(appContext, vault)
     val themeGenerator = AiThemeWallpaperGenerator(aiClient)
 
     val elevenLabsClient = ElevenLabsClient(appContext, vault)

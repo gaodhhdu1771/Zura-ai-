@@ -374,16 +374,24 @@ class ElevenLabsClient(
     }
 
     private fun extractError(body: String): String {
-        return try {
+        val raw = try {
             val json = JSONObject(body)
             val detail = json.opt("detail")
             when (detail) {
-                is JSONObject -> detail.optString("message", body.take(140))
-                is String -> detail.take(140)
-                else -> body.take(140)
+                is JSONObject -> detail.optString("message", body.take(160))
+                is String -> detail.take(160)
+                else -> body.take(160)
             }
         } catch (_: Exception) {
-            body.take(140)
+            body.take(160)
+        }
+        val lower = raw.lowercase()
+        return when {
+            "quota" in lower || "credits remaining" in lower || "exceeds your quota" in lower ->
+                "ক্রেডিট শেষ (0 বাকি)! নতুন ElevenLabs Key দিন বা Google/ডিভাইস ভয়েস ব্যবহার করুন।"
+            "invalid_api_key" in lower || "unauthorized" in lower ->
+                "API Key সঠিক নয় বা মেয়াদ শেষ।"
+            else -> raw
         }
     }
 

@@ -2,6 +2,7 @@ package com.example.ai
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.app.FIREBASE_MISSING_GUIDE_BN
 import com.example.core.model.CustomPaletteOverride
 import com.example.core.model.TriviaQuestion
 import com.google.firebase.Firebase
@@ -123,6 +124,9 @@ class AiThemeWallpaperGenerator(
     }
 
     suspend fun generateThemeAndWallpaper(userRequest: String, includeWallpaper: Boolean): GeneratedThemeBundle {
+        if (!aiClient.isFirebaseReady()) {
+            throw IllegalStateException(FIREBASE_MISSING_GUIDE_BN)
+        }
         val jsonText = aiClient.runFirebaseWithFallback(primaryThemeModel, fallbackThemeModel) { model ->
             val buf = StringBuilder()
             model.generateContentStream(
@@ -174,6 +178,9 @@ class AiThemeWallpaperGenerator(
     }
 
     suspend fun generateTriviaQuestions(topicBn: String): List<TriviaQuestion> {
+        if (!aiClient.isFirebaseReady()) {
+            throw IllegalStateException(FIREBASE_MISSING_GUIDE_BN)
+        }
         val jsonText = aiClient.runFirebaseWithFallback(primaryTriviaModel, fallbackTriviaModel) { model ->
             val buf = StringBuilder()
             model.generateContentStream(
@@ -200,6 +207,9 @@ class AiThemeWallpaperGenerator(
     }
 
     suspend fun generateTaskPlan(taskPrompt: String): Pair<List<String>, String> {
+        if (!aiClient.isFirebaseReady()) {
+            throw IllegalStateException(FIREBASE_MISSING_GUIDE_BN)
+        }
         val jsonText = aiClient.runFirebaseWithFallback(primaryPlanModel, fallbackPlanModel) { model ->
             val buf = StringBuilder()
             model.generateContentStream(

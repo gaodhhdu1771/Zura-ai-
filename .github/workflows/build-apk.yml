@@ -84,6 +84,8 @@ jobs:
 
       - name: Ensure required config files & check wrapper
         id: prep
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           cd "$PROJECT_DIR"
           # Ensure .env.example exists so the Secrets Gradle Plugin never fails if dotfiles were skipped on upload
@@ -100,9 +102,14 @@ jobs:
             echo "gradle_cmd=gradle" >> "$GITHUB_OUTPUT"
             echo "gradlew or gradle-wrapper.jar missing; using pre-installed Gradle 9.3.1"
           fi
-          # Warn if Firebase google-services.json is missing (won't break compilation because missing passthrough is enabled)
+          # Support Firebase google-services.json via GitHub Secret (GOOGLE_SERVICES_JSON_BASE64) or committed file
+          if [ ! -f "app/google-services.json" ] && [ -n "${GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            mkdir -p app
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json
+            echo "Decoded app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+          fi
           if [ ! -f "app/google-services.json" ]; then
-            echo "::warning::app/google-services.json is missing in this repo. APK will still build, but Firebase AI Logic requires google-services.json."
+            echo "::warning::app/google-services.json is missing! Built-in Gemini AI & Google Studio Voices will show 'Firebase config missing' on device unless you push app/google-services.json or add GOOGLE_SERVICES_JSON_BASE64 secret (custom API keys in Settings will still work)."
           fi
 
       - name: Prepare debug keystore for signing

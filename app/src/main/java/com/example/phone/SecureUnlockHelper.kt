@@ -25,24 +25,36 @@ object SecureUnlockHelper {
         onUnlocked: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val km = activity.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        if (activity.isFinishing || activity.isDestroyed) {
+            onError("স্ক্রিন প্রস্তুত নয়, আবার চেষ্টা করুন।")
+            return
+        }
+        val km = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (km == null) {
+            onError("সুরক্ষিত আনলক সার্ভিস পাওয়া যায়নি।")
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && km.isKeyguardLocked) {
-            km.requestDismissKeyguard(
-                activity,
-                object : KeyguardManager.KeyguardDismissCallback() {
-                    override fun onDismissSucceeded() {
-                        onUnlocked()
-                    }
+            try {
+                km.requestDismissKeyguard(
+                    activity,
+                    object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() {
+                            onUnlocked()
+                        }
 
-                    override fun onDismissCancelled() {
-                        onError("আনলক বাতিল করা হয়েছে।")
-                    }
+                        override fun onDismissCancelled() {
+                            onError("আনলক বাতিল করা হয়েছে।")
+                        }
 
-                    override fun onDismissError() {
-                        onError("সুরক্ষিত আনলক চালু করা যায়নি।")
+                        override fun onDismissError() {
+                            onError("সুরক্ষিত আনলক চালু করা যায়নি।")
+                        }
                     }
-                }
-            )
+                )
+            } catch (e: Exception) {
+                onError(e.localizedMessage ?: "আনলক প্রম্পট চালু করা যায়নি।")
+            }
             return
         }
 

@@ -483,6 +483,7 @@ private fun JaraRootApp(
                                 notificationConnected = notificationConnected,
                                 recentNotifications = recentNotifications,
                                 overlayRunning = overlayRunning,
+                                isFirebaseReady = viewModel.isFirebaseReady,
                                 permissions = viewModel.getPermissionStatuses(micGranted, cameraGranted, notifGranted),
                                 diagnostics = viewModel.getDiagnostics(),
                                 onSelectProvider = viewModel::selectProvider,
@@ -561,6 +562,7 @@ private fun JaraRootApp(
                 onCameraTap = { viewModel.executeQuickAction("CAMERA") },
                 onTimerTap = { viewModel.executeQuickAction("TIMER") },
                 onSecureUnlockTap = { viewModel.triggerSecureUnlock(activity) },
+                onOpenSecuritySettings = viewModel::openSecuritySettings,
                 onClose = { viewModel.closeLockScreenOverlay() }
             )
         }

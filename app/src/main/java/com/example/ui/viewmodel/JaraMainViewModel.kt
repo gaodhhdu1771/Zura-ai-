@@ -1256,9 +1256,12 @@ class JaraMainViewModel(
         }
     }
 
+    val isFirebaseReady: Boolean get() = aiClient.isFirebaseReady()
+
     fun openAccessibilitySettings() = device.openAccessibilitySettings()
     fun openNotificationListenerSettings() = device.openNotificationListenerSettings()
     fun openOverlaySettings() = device.openOverlayPermissionSettings()
+    fun openSecuritySettings() = device.openSecuritySettings()
     fun openAppSettings() = device.openAppSettings()
     fun launchInstalledApp(query: String) {
         device.appCache.launchApp(query).fold({ showMessage(it) }, { showMessage(it.localizedMessage ?: "অ্যাপ পাওয়া যায়নি") })
@@ -1336,6 +1339,7 @@ class JaraMainViewModel(
     )
 
     fun getDiagnostics(): List<DiagnosticItem> = listOf(
+        DiagnosticItem("Firebase AI Config", if (isFirebaseReady) "Ready" else "Missing google-services.json", isFirebaseReady),
         DiagnosticItem("Android Keystore (AES-256)", if (vault.isKeystoreHealthy()) "Healthy" else "Error", vault.isKeystoreHealthy()),
         DiagnosticItem("সংরক্ষিত এনক্রিপ্টেড Keys", "${vault.countStoredKeys()} keys", true),
         DiagnosticItem("App Cache (Instant Launch)", "${_cachedAppsCount.value} apps cached", _cachedAppsCount.value > 0),

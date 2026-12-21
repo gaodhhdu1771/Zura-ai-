@@ -31,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ fun LockScreenOverlay(
     onCameraTap: () -> Unit,
     onTimerTap: () -> Unit,
     onSecureUnlockTap: () -> Unit,
+    onOpenSecuritySettings: () -> Unit = {},
     onClose: () -> Unit
 ) {
     var timeText by remember { mutableStateOf("") }
@@ -200,6 +202,15 @@ fun LockScreenOverlay(
                     Icon(Icons.Rounded.LockOpen, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("নিরাপদে ফোন আনলক করুন")
+                }
+
+                Text(
+                    text = "নিরাপত্তার কারণে Android কোনো অ্যাপকে PIN সেভ করে নিজে থেকে লক খুলতে দেয় না — Fingerprint/Face বা অফিসিয়াল Extend Unlock ব্যবহার করুন।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xB8FFFFFF)
+                )
+                TextButton(onClick = onOpenSecuritySettings) {
+                    Text("Smart / Extend Unlock সেটিংস", color = character.primaryColor)
                 }
             }
         }

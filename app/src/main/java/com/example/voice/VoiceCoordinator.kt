@@ -18,6 +18,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.app.isFirebaseInitialized
 import com.example.core.model.CharacterId
 import com.example.core.model.ElevenLabsModel
 import com.example.core.model.GoogleTtsModel
@@ -201,9 +202,10 @@ class VoiceCoordinator(
                         }.onFailure { err ->
                             Log.w(TAG, "ElevenLabs failed, falling back", err)
                             _voiceError.value = "ElevenLabs: ${err.localizedMessage}"
-                            if (useGoogleAiTts) {
+                            if (useGoogleAiTts && isFirebaseInitialized(context)) {
                                 synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
                             } else {
+                                _activeVoiceSource.value = "ডিভাইস TTS ফলব্যাক"
                                 speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
                             }
                         }
@@ -258,11 +260,12 @@ class VoiceCoordinator(
             onComplete?.invoke()
             return
         }
-        if (useGoogleAiTts) {
+        if (useGoogleAiTts && isFirebaseInitialized(context)) {
             activeSpeechJob = scope.launch {
                 synthesizeAndPlayGemini(cleanText, googleVoiceId, emotion, googleTtsModel, onComplete)
             }
         } else {
+            _activeVoiceSource.value = "ডিভাইস TTS (${GoogleVoiceCatalog.find(googleVoiceId).displayName})"
             speakWithAndroidTtsFallback(cleanText, googleVoiceId, emotion, onComplete)
         }
     }
@@ -361,12 +364,22 @@ class VoiceCoordinator(
         text: String,
         googleVoiceId: String,
         emotion: VoiceEmotion,
-        onComplete: (() -> Unit)? = null
+        onComplete: (() -> Unit)? = null,
+        retryCount: Int = 0
     ) {
         val preset = GoogleVoiceCatalog.find(googleVoiceId)
         val engine = tts
         if (!ttsReady || engine == null) {
+            if (retryCount < 2) {
+                if (engine == null) initTts()
+                mainHandler.postDelayed(
+                    { speakWithAndroidTtsFallback(text, googleVoiceId, emotion, onComplete, retryCount + 1) },
+                    450L
+                )
+                return
+            }
             _isSpeaking.value = false
+            _voiceError.value = "ডিভাইস TTS এখনো প্রস্তুত হয়নি (Google Speech Services চালু করুন)।"
             mainHandler.postDelayed({ onComplete?.invoke() }, 450L)
             return
         }

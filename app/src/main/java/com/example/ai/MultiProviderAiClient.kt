@@ -1,8 +1,11 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.util.Log
+import com.example.app.FIREBASE_MISSING_GUIDE_BN
+import com.example.app.isFirebaseInitialized
 import com.example.core.data.local.ChatMessageEntity
 import com.example.core.model.AiProviderType
 import com.example.core.model.ConnectionStatus
@@ -45,7 +48,11 @@ private val TRANSIENT_PHRASES = listOf(
     "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
 )
 
-class MultiProviderAiClient(private val vault: SecureKeyVault) {
+class MultiProviderAiClient(
+    private val appContext: Context,
+    private val vault: SecureKeyVault
+) {
+    fun isFirebaseReady(): Boolean = isFirebaseInitialized(appContext)
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -116,7 +123,15 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
         fastMode: Boolean = false,
         onPartialText: ((String) -> Unit)? = null
     ): String {
-        return when (provider) {
+        val effectiveProvider = if (provider == AiProviderType.GEMINI_FIREBASE && !isFirebaseReady()) {
+            findFirstConfiguredCustomProvider() ?: run {
+                throw IllegalStateException(FIREBASE_MISSING_GUIDE_BN)
+            }
+        } else {
+            provider
+        }
+
+        return when (effectiveProvider) {
             AiProviderType.GEMINI_FIREBASE -> generateViaFirebase(
                 systemPrompt = systemPrompt,
                 history = history,
@@ -139,7 +154,7 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
             ).also { onPartialText?.invoke(it) }
             AiProviderType.OPENAI, AiProviderType.GROK, AiProviderType.CUSTOM_OPENAI -> {
                 generateViaOpenAiCompatible(
-                    provider = provider,
+                    provider = effectiveProvider,
                     systemPrompt = systemPrompt,
                     history = history,
                     userPrompt = userPrompt,
@@ -147,6 +162,17 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
                 ).also { onPartialText?.invoke(it) }
             }
         }
+    }
+
+    private fun findFirstConfiguredCustomProvider(): AiProviderType? {
+        val candidates = listOf(
+            AiProviderType.GEMINI_CUSTOM,
+            AiProviderType.OPENAI,
+            AiProviderType.GROK,
+            AiProviderType.CLAUDE,
+            AiProviderType.CUSTOM_OPENAI
+        )
+        return candidates.firstOrNull { vault.getProviderApiKey(it).isNotBlank() }
     }
 
     private suspend fun generateViaFirebase(
@@ -386,6 +412,9 @@ class MultiProviderAiClient(private val vault: SecureKeyVault) {
 
     suspend fun testConnection(provider: AiProviderType): ConnectionStatus {
         val start = System.currentTimeMillis()
+        if (provider == AiProviderType.GEMINI_FIREBASE && !isFirebaseReady()) {
+            return ConnectionStatus.Failed(FIREBASE_MISSING_GUIDE_BN)
+        }
         return try {
             val reply = generateReply(
                 provider = provider,
